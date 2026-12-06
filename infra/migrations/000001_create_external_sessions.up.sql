@@ -1,11 +1,11 @@
-CREATE TYPE platform_source AS ENUM {
+CREATE TYPE platform_source AS ENUM (
 	'hh',
 	'habr'
-};
+);
 
-CREATE TABLE user_platform_auth {
-	user_id BIGINT NOT NULL REFERENCES users(id),
-	source VARCHAR(50) NOT NULL,
+CREATE TABLE external_sessions (
+	user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	source platform_source NOT NULL,
 	credential_ref TEXT NOT NULL,
-	PRIMARY KEY (user_id, source),
-};
+	PRIMARY KEY (user_id, source)
+);

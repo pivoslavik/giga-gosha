@@ -1,15 +1,15 @@
 import asyncpg
 
-from .models import UserPlatformAuth
+from .models import ExternalSession
 
 
 async def upsert_external_session_to_db(
     conn: asyncpg.Connection,
-    auth: UserPlatformAuth,
+    session: ExternalSession,
 ) -> None:
     await conn.execute(
         """
-        INSERT INTO user_platform_auth (
+        INSERT INTO external_sessions (
             user_id,
             source,
             credential_ref
@@ -19,7 +19,7 @@ async def upsert_external_session_to_db(
         DO UPDATE SET
             credential_ref = EXCLUDED.credential_ref
         """,
-        auth.user_id,
-        auth.source.value,
-        auth.credential_ref,
+        session.user_id,
+        session.source.value,
+        session.credential_ref,
     )

@@ -3,22 +3,21 @@ from aiogram.types import Message
 from aiogram.utils import keyboard
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-
 router = Router(name="external_sessions_menu")
 
 
 @router.message(F.text == "Подключить аккаунт")
-async def account_menu(message: Message):
+async def external_session_menu(message: Message):
     keyboard = InlineKeyboardBuilder()
 
     keyboard.button(
         text="HeadHunter",
-        callback_data="accounts:hh",
+        callback_data="external_session:hh",
     )
 
     keyboard.button(
         text="Хабр Карьера",
-        callback_data="accounts:habr",
+        callback_data="external_session:habr",
     )
 
     keyboard.adjust(1)

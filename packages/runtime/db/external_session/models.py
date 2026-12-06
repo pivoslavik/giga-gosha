@@ -8,7 +8,7 @@ class PlatformSource(StrEnum):
     HABR = "habr"
 
 
-class UserPlatformAuth(BaseModel):
+class ExternalSession(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     user_id: int
