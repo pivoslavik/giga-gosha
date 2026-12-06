@@ -1,6 +1,8 @@
 import asyncpg
 
-from .models import PlatformSource, ExternalSession
+from packages.platforms import PlatformSource
+
+from .models import ExternalSession
 
 
 async def get_external_session_by_user_id_and_source(

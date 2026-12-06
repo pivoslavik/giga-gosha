@@ -1,11 +1,6 @@
-from enum import StrEnum
-
 from pydantic import BaseModel, ConfigDict
 
-
-class PlatformSource(StrEnum):
-    HH = "hh"
-    HABR = "habr"
+from packages.platforms import PlatformSource
 
 
 class ExternalSession(BaseModel):
