@@ -1,8 +1,6 @@
 from playwright.async_api import Page
 
-from packages.platforms import PlatformSource
-
-from .exceptions import UnsupportedPlatformError
+from packages.platforms import PlatformSource, UnsupportedPlatformError
 
 PLATFORM_URLS: dict[PlatformSource, str] = {
     PlatformSource.HH: "https://hh.ru/account/login",
