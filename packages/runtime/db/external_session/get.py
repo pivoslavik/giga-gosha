@@ -31,4 +31,4 @@ async def get_external_sessions_by_user_id(
         """,
         user_id,
     )
-    return [ExternalSession.model_validate(dict(rows)) for row in rows]
+    return [ExternalSession.model_validate(dict(row)) for row in rows]
