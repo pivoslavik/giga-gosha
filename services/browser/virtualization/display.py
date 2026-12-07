@@ -1,7 +1,5 @@
 import asyncio
-from concurrent.futures import process
 from contextlib import suppress
-from pathlib import Path
 
 from .commands import create_xvfb_process
 from .exceptions import VirtualDisplayError
@@ -23,9 +21,10 @@ class VirtualDisplay:
         async with self._lock:
             if self._process is not None and self._process.returncode is None:
                 return
-            await self.close()
+            await self._close()
             try:
                 self._process = await create_xvfb_process()
+                # TODO: move number read from run func
                 assert self._process.stdout is not None
                 line = await asyncio.wait_for(
                     self._process.stdout.readline(), timeout=10

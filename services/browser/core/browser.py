@@ -1,5 +1,6 @@
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
+import os
 from .exceptions import BrowserNotStartedError
 
 
@@ -8,13 +9,17 @@ class BrowserManager:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
 
-    async def run(self, *, headless: bool = False) -> None:
+    async def run(self, *, headless: bool = False, display: str | None = None) -> None:
         if self._browser is not None:
             return
+        environment = os.environ.copy()
+        if display is not None:
+            environment["DISPLAY"] = display
         self._playwright = await async_playwright().start()
         try:
             self._browser = await self._playwright.chromium.launch(
                 headless=headless,
+                env=environment,
             )
         except BaseException:
             await self.close()

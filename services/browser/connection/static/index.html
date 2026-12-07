@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Giga Gosha — браузер</title>
+
+  <style>
+    body {
+      margin: 0;
+      background: #20252b;
+      color: white;
+      font-family: sans-serif;
+    }
+
+    #status {
+      padding: 12px;
+      margin: 0;
+    }
+
+    #screen {
+      height: calc(100dvh - 48px);
+    }
+  </style>
+</head>
+<body>
+  <p id="status">Подключение…</p>
+  <div id="screen"></div>
+  <script type="module" src="/client.js"></script>
+</body>
+</html>
