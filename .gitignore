@@ -3,3 +3,18 @@ node_modules/
 .venv/
 __pycache__/
 .ruff_cache/
+
+# Python environments
+.venv/
+.venv312/
+venv/
+# Python cache
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+# Local environment files
+.env.*
+!.env.example
+# IDE
+.idea/
