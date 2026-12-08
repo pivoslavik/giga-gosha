@@ -6,7 +6,12 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
-COPY packages/runtime/ packages/runtime/
+
+# ДОБАВЬ ЭТИ ДВЕ СТРОЧКИ:
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY packages/ packages/
 COPY services/ml/ services/ml/
 
 USER 65532:65532
