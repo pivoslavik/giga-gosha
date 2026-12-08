@@ -6,7 +6,10 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
-COPY packages/runtime/ packages/runtime/
+COPY services/integration/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
+RUN mkdir -p /state/browser && chown 65532:65532 /state/browser && chmod 0700 /state/browser
+COPY packages/ packages/
 COPY services/integration/ services/integration/
 
 USER 65532:65532
