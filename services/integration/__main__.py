@@ -3,10 +3,13 @@ import asyncio
 from aiohttp import web
 from pydantic import ValidationError
 
+from packages.applications.repository import ApplicationsRepository
 from packages.browser_jobs.repository import JobsRepository
 from packages.external_sessions.snapshots import SnapshotStore
 from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
+from .applications.api import ApplicationsApi
+from .applications.config import DispatchConfig
 from .auth.api import AuthApi
 from .auth.scheduler import Scheduler
 from .config import IntegrationConfig
@@ -25,6 +28,7 @@ class PoolCleanup:
 
 async def create_application():
     config = IntegrationConfig()
+    dispatch_config = DispatchConfig()
     pool = await add_new_connection(DatabaseConfig())
     cleanup = PoolCleanup(pool)
     try:
@@ -36,9 +40,20 @@ async def create_application():
             viewer_url=config.viewer_url,
             browser_origin=config.browser_origin,
         )
+        applications_repository = ApplicationsRepository(pool)
+        applications_api = ApplicationsApi(
+            applications_repository,
+            api.authorize_bot,
+            dispatch_enabled=dispatch_config.applications_enabled,
+        )
         scheduler = Scheduler(repository, config)
         app = web.Application(middlewares=[api.errors], client_max_size=4 * 1024 * 1024)
         app.router.add_get("/health", api.health)
+        app.router.add_post("/applications", applications_api.create)
+        app.router.add_post(
+            "/applications/{application_id}/dispatch", applications_api.dispatch
+        )
+        app.router.add_get("/applications/{application_id}", applications_api.state)
         app.router.add_post("/jobs", api.create)
         app.router.add_get("/jobs/notifications", api.notifications)
         app.router.add_get("/jobs/{id}", api.owned)
@@ -53,6 +68,16 @@ async def create_application():
         app.on_startup.append(scheduler.start)
         app.on_shutdown.append(scheduler.stop)
         app.on_cleanup.append(cleanup.close)
+        if dispatch_config.applications_enabled:
+            from .applications.runtime import dispatch_runtime
+
+            async def applications_context(app):
+                async with dispatch_runtime(
+                    applications_repository, {}, dispatch_config
+                ):
+                    yield
+
+            app.cleanup_ctx.append(applications_context)
         return app
     except BaseException:
         await cleanup.close(None)

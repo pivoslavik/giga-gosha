@@ -6,7 +6,11 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
+COPY services/bot/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
 COPY packages/runtime/ packages/runtime/
+COPY packages/applications/models.py packages/applications/models.py
+COPY packages/platforms/ packages/platforms/
 COPY services/bot/ services/bot/
 
 USER 65532:65532

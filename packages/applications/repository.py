@@ -1,0 +1,397 @@
+import json
+from uuid import UUID, uuid4
+
+import asyncpg
+
+from .models import (
+    Application,
+    ApplicationState,
+    ApplicationStatus,
+    AttemptStatus,
+    ClaimedAttempt,
+    CreateApplicationRequest,
+    CreateApplicationResponse,
+    DispatchCommand,
+    PlatformResult,
+)
+
+
+class DispatchNotAllowed(Exception):
+    pass
+
+
+class ApplicationNotFound(Exception):
+    pass
+
+
+class ApplicationsRepository:
+    def __init__(self, pool: asyncpg.Pool):
+        self.pool = pool
+
+    async def create_from_match(
+        self, request: CreateApplicationRequest
+    ) -> CreateApplicationResponse:
+        candidate = request.candidate
+        questions = json.dumps(candidate.questions, allow_nan=False)
+        answers = json.dumps(candidate.answers, allow_nan=False)
+
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """INSERT INTO users (telegram_id) VALUES ($1)
+                    ON CONFLICT (telegram_id) DO NOTHING""",
+                    request.telegram_id,
+                )
+                user_id = await conn.fetchval(
+                    """SELECT id FROM users WHERE telegram_id = $1
+                    FOR KEY SHARE""",
+                    request.telegram_id,
+                )
+                if user_id is None:
+                    raise RuntimeError("Application owner disappeared")
+
+                row = await conn.fetchrow(
+                    """INSERT INTO applications (
+                        application_id, user_id, source, vacancy_id, resume_id,
+                        score, cover_letter, questions, answers
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+                    ON CONFLICT (user_id, source, vacancy_id) DO NOTHING
+                    RETURNING application_id, status""",
+                    uuid4(),
+                    user_id,
+                    candidate.source.value,
+                    candidate.vacancy_id,
+                    candidate.resume_id,
+                    candidate.score,
+                    candidate.cover_letter,
+                    questions,
+                    answers,
+                )
+                created = row is not None
+                if row is None:
+                    row = await conn.fetchrow(
+                        """SELECT application_id, status FROM applications
+                        WHERE user_id = $1 AND source = $2 AND vacancy_id = $3""",
+                        user_id,
+                        candidate.source.value,
+                        candidate.vacancy_id,
+                    )
+                if row is None:
+                    raise RuntimeError("Application disappeared after registration")
+
+                return CreateApplicationResponse(
+                    application_id=row["application_id"],
+                    status=row["status"],
+                    created=created,
+                )
+
+    async def enqueue(
+        self,
+        application_id: UUID,
+        *,
+        telegram_id: int | None = None,
+        dispatch_id: UUID | None = None,
+    ) -> UUID:
+        dispatch_id = dispatch_id or uuid4()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                application = await conn.fetchrow(
+                    """SELECT a.status FROM applications a
+                    JOIN users u ON u.id = a.user_id
+                    WHERE a.application_id = $1
+                        AND ($2::bigint IS NULL OR u.telegram_id = $2)
+                    FOR UPDATE OF a""",
+                    application_id,
+                    telegram_id,
+                )
+                if application is None:
+                    raise ApplicationNotFound()
+
+                existing_application_id = await conn.fetchval(
+                    """SELECT application_id FROM application_attempts
+                    WHERE dispatch_id = $1""",
+                    dispatch_id,
+                )
+                if existing_application_id is not None:
+                    if existing_application_id != application_id:
+                        raise DispatchNotAllowed(
+                            "Dispatch identifier is already in use"
+                        )
+                    return dispatch_id
+
+                if application["status"] not in {
+                    ApplicationStatus.READY,
+                    ApplicationStatus.AWAITING_USER,
+                }:
+                    raise DispatchNotAllowed("Application is not ready for dispatch")
+
+                blocked = await conn.fetchval(
+                    """SELECT EXISTS (
+                        SELECT 1 FROM application_attempts
+                        WHERE application_id = $1 AND (
+                            status IN ('queued', 'sending', 'unknown')
+                            OR (status = 'awaiting_user'
+                                AND platform_call_started_at IS NOT NULL)
+                        )
+                    )""",
+                    application_id,
+                )
+                if blocked:
+                    raise DispatchNotAllowed("Previous attempt must be resolved first")
+
+                try:
+                    async with conn.transaction():
+                        await conn.execute(
+                            """INSERT INTO application_attempts (dispatch_id, application_id)
+                            VALUES ($1, $2)""",
+                            dispatch_id,
+                            application_id,
+                        )
+                except asyncpg.UniqueViolationError:
+                    raise DispatchNotAllowed(
+                        "Dispatch identifier is already in use"
+                    ) from None
+                await conn.execute(
+                    "INSERT INTO application_outbox (dispatch_id) VALUES ($1)",
+                    dispatch_id,
+                )
+                await conn.execute(
+                    """UPDATE applications SET status = 'queued'
+                    WHERE application_id = $1""",
+                    application_id,
+                )
+                return dispatch_id
+
+    async def get_owned(
+        self, application_id: UUID, telegram_id: int
+    ) -> ApplicationState:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """SELECT a.application_id, a.status,
+                    a.external_application_id, a.sent_at, t.dispatch_id, t.reason
+                FROM applications a
+                JOIN users u ON u.id = a.user_id
+                LEFT JOIN LATERAL (
+                    SELECT dispatch_id, reason FROM application_attempts
+                    WHERE application_id = a.application_id
+                    ORDER BY created_at DESC, dispatch_id DESC LIMIT 1
+                ) t ON TRUE
+                WHERE a.application_id = $1 AND u.telegram_id = $2""",
+                application_id,
+                telegram_id,
+            )
+        if row is None:
+            raise ApplicationNotFound()
+        return ApplicationState.model_validate(dict(row))
+
+    async def pending_outbox(self, limit: int = 100) -> list[DispatchCommand]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT o.dispatch_id, a.application_id
+                FROM application_outbox o
+                JOIN application_attempts a USING (dispatch_id)
+                WHERE o.published_at IS NULL
+                ORDER BY o.created_at LIMIT $1""",
+                limit,
+            )
+        return [
+            DispatchCommand(type="application.dispatch", **dict(row)) for row in rows
+        ]
+
+    async def mark_published(self, dispatch_id: UUID) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """UPDATE application_outbox SET published_at = clock_timestamp()
+                WHERE dispatch_id = $1 AND published_at IS NULL""",
+                dispatch_id,
+            )
+
+    async def accept(self, command: DispatchCommand) -> bool:
+        async with self.pool.acquire() as conn:
+            found = await conn.fetchval(
+                """UPDATE application_attempts
+                SET received_at = COALESCE(received_at, clock_timestamp())
+                WHERE dispatch_id = $1 AND application_id = $2
+                RETURNING dispatch_id""",
+                command.dispatch_id,
+                command.application_id,
+            )
+        return found is not None
+
+    async def claim_next(self) -> ClaimedAttempt | None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                application = await conn.fetchrow("""SELECT a.* FROM applications a
+                    WHERE a.status = 'queued' AND EXISTS (
+                        SELECT 1 FROM application_attempts t
+                        WHERE t.application_id = a.application_id
+                            AND t.status = 'queued' AND t.received_at IS NOT NULL
+                    )
+                    ORDER BY (
+                        SELECT MIN(t.created_at) FROM application_attempts t
+                        WHERE t.application_id = a.application_id
+                            AND t.status = 'queued' AND t.received_at IS NOT NULL
+                    )
+                    LIMIT 1 FOR UPDATE OF a SKIP LOCKED""")
+                if application is None:
+                    return None
+
+                claim_token = uuid4()
+                attempt = await conn.fetchrow(
+                    """UPDATE application_attempts SET status = 'sending',
+                        claim_token = $2,
+                        lease_until = clock_timestamp() + INTERVAL '30 seconds'
+                    WHERE application_id = $1 AND status = 'queued'
+                        AND received_at IS NOT NULL
+                    RETURNING dispatch_id""",
+                    application["application_id"],
+                    claim_token,
+                )
+                if attempt is None:
+                    raise RuntimeError("Queued attempt disappeared")
+
+                await conn.execute(
+                    """UPDATE applications SET status = 'sending'
+                    WHERE application_id = $1""",
+                    application["application_id"],
+                )
+                return ClaimedAttempt(
+                    dispatch_id=attempt["dispatch_id"],
+                    claim_token=claim_token,
+                    application=Application(
+                        application_id=application["application_id"],
+                        user_id=application["user_id"],
+                        source=application["source"],
+                        vacancy_id=application["vacancy_id"],
+                        resume_id=application["resume_id"],
+                        cover_letter=application["cover_letter"],
+                        questions=json.loads(application["questions"]),
+                        answers=json.loads(application["answers"]),
+                    ),
+                )
+
+    async def renew(self, attempt: ClaimedAttempt) -> bool:
+        async with self.pool.acquire() as conn:
+            renewed = await conn.fetchval(
+                """UPDATE application_attempts
+                SET lease_until = clock_timestamp() + INTERVAL '30 seconds'
+                WHERE dispatch_id = $1 AND claim_token = $2 AND status = 'sending'
+                    AND lease_until > clock_timestamp()
+                RETURNING dispatch_id""",
+                attempt.dispatch_id,
+                attempt.claim_token,
+            )
+        return renewed is not None
+
+    async def mark_call_started(self, attempt: ClaimedAttempt) -> bool:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                status = await conn.fetchval(
+                    """SELECT status FROM applications
+                    WHERE application_id = $1 FOR UPDATE""",
+                    attempt.application.application_id,
+                )
+                if status != ApplicationStatus.SENDING:
+                    return False
+                started = await conn.fetchval(
+                    """UPDATE application_attempts
+                    SET platform_call_started_at = clock_timestamp()
+                    WHERE dispatch_id = $1 AND application_id = $3
+                        AND claim_token = $2 AND status = 'sending'
+                        AND lease_until > clock_timestamp()
+                        AND platform_call_started_at IS NULL
+                    RETURNING dispatch_id""",
+                    attempt.dispatch_id,
+                    attempt.claim_token,
+                    attempt.application.application_id,
+                )
+                return started is not None
+
+    async def finish(self, attempt: ClaimedAttempt, result: PlatformResult) -> bool:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                status = await conn.fetchval(
+                    """SELECT status FROM applications
+                    WHERE application_id = $1 FOR UPDATE""",
+                    attempt.application.application_id,
+                )
+                if status != ApplicationStatus.SENDING:
+                    return False
+
+                finished = await conn.fetchval(
+                    """UPDATE application_attempts
+                    SET status = $3::application_attempt_status,
+                        reason = $4, lease_until = NULL
+                    WHERE dispatch_id = $1 AND claim_token = $2
+                        AND application_id = $5 AND status = 'sending'
+                        AND lease_until > clock_timestamp()
+                        AND (
+                            ($3::application_attempt_status = 'failed'
+                                AND platform_call_started_at IS NULL)
+                            OR $3::application_attempt_status = 'awaiting_user'
+                            OR ($3::application_attempt_status IN ('sent', 'rejected', 'unknown')
+                                AND platform_call_started_at IS NOT NULL)
+                        )
+                    RETURNING dispatch_id""",
+                    attempt.dispatch_id,
+                    attempt.claim_token,
+                    result.status.value,
+                    result.reason,
+                    attempt.application.application_id,
+                )
+                if finished is None:
+                    return False
+
+                application_status = (
+                    ApplicationStatus.READY.value
+                    if result.status == AttemptStatus.FAILED
+                    else result.status.value
+                )
+                await conn.execute(
+                    """UPDATE applications
+                    SET status = $2::application_status,
+                        external_application_id = $3, sent_at = $4
+                    WHERE application_id = $1""",
+                    attempt.application.application_id,
+                    application_status,
+                    result.external_application_id,
+                    result.sent_at,
+                )
+                return True
+
+    async def recover_expired(self) -> None:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                applications = await conn.fetch(
+                    """SELECT a.application_id FROM applications a
+                    WHERE a.status = 'sending' AND EXISTS (
+                        SELECT 1 FROM application_attempts t
+                        WHERE t.application_id = a.application_id
+                            AND t.status = 'sending'
+                            AND t.lease_until <= clock_timestamp()
+                    )
+                    ORDER BY a.application_id
+                    LIMIT 100 FOR UPDATE OF a SKIP LOCKED"""
+                )
+                for application in applications:
+                    status = await conn.fetchval(
+                        """UPDATE application_attempts
+                        SET status = CASE
+                                WHEN platform_call_started_at IS NULL
+                                    THEN 'queued'::application_attempt_status
+                                ELSE 'unknown'::application_attempt_status
+                            END,
+                            reason = 'lease_expired',
+                            claim_token = NULL, lease_until = NULL
+                        WHERE application_id = $1 AND status = 'sending'
+                            AND lease_until <= clock_timestamp()
+                        RETURNING status""",
+                        application["application_id"],
+                    )
+                    if status is not None:
+                        await conn.execute(
+                            """UPDATE applications SET status = $2::application_status
+                            WHERE application_id = $1""",
+                            application["application_id"],
+                            status,
+                        )
