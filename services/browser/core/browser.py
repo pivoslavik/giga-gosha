@@ -1,6 +1,8 @@
+import asyncio
+import os
+
 from playwright.async_api import Browser, BrowserContext, Playwright, async_playwright
 
-import os
 from .exceptions import BrowserNotStartedError
 
 
@@ -8,6 +10,7 @@ class BrowserManager:
     def __init__(self) -> None:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
+        self._close_lock = asyncio.Lock()
 
     async def run(self, *, headless: bool = False, display: str | None = None) -> None:
         if self._browser is not None:
@@ -26,21 +29,28 @@ class BrowserManager:
             raise
 
     async def close(self) -> None:
-        browser = self._browser
-        playwright = self._playwright
-        self._browser = None
-        self._playwright = None
-        try:
-            if browser is not None:
-                await browser.close()
-        finally:
-            if playwright is not None:
-                await playwright.stop()
+        async with self._close_lock:
+            browser = self._browser
+            playwright = self._playwright
+            try:
+                if browser is not None:
+                    await asyncio.wait_for(browser.close(), timeout=5)
+            finally:
+                if playwright is not None:
+                    await asyncio.wait_for(playwright.stop(), timeout=5)
+                    self._playwright = None
+                    self._browser = None
+                elif browser is None or not browser.is_connected():
+                    self._browser = None
 
-    async def create_context(self) -> BrowserContext:
+    async def create_context(self, storage_state: dict | None = None) -> BrowserContext:
         if self._browser is None:
             raise BrowserNotStartedError("Browser is not started")
 
         return await self._browser.new_context(
-            accept_downloads=False,
+            accept_downloads=False, storage_state=storage_state
         )
+
+    @property
+    def is_running(self) -> bool:
+        return self._browser is not None and self._browser.is_connected()

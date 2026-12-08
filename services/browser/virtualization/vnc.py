@@ -45,8 +45,6 @@ class VncServer:
 
     async def _close(self) -> None:
         process = self._process
-        self._process = None
-        self._port = None
         if process is None:
             return
         if process.returncode is None:
@@ -60,3 +58,13 @@ class VncServer:
                 await process.wait()
         else:
             await process.wait()
+        self._process = None
+        self._port = None
+
+    @property
+    def is_running(self) -> bool:
+        return (
+            self._process is not None
+            and self._process.returncode is None
+            and self._port is not None
+        )

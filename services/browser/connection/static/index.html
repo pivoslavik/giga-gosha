@@ -11,6 +11,9 @@
       background: #20252b;
       color: white;
       font-family: sans-serif;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
     }
 
     #status {
@@ -19,12 +22,25 @@
     }
 
     #screen {
-      height: calc(100dvh - 48px);
+      flex: 1;
+      min-height: 0;
+    }
+
+    #controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 0 12px 12px;
     }
   </style>
 </head>
 <body>
   <p id="status">Подключение…</p>
+  <div id="controls">
+    <button id="save" disabled>Сохранить и завершить</button>
+    <button id="end" disabled>Завершить без сохранения</button>
+    <button id="delete" disabled>Удалить авторизацию</button>
+  </div>
   <div id="screen"></div>
   <script type="module" src="/client.js"></script>
 </body>

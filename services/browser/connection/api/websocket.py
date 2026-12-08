@@ -2,6 +2,7 @@ import asyncio
 
 from aiohttp import web
 
+from ...session.manager import SessionManager
 from ...virtualization.exceptions import VncServerError
 from ...virtualization.vnc import VncServer
 from ..bridge import VncBridge
@@ -13,9 +14,11 @@ class WebSocketHandler:
         self,
         vnc: VncServer,
         security: ConnectionSecurity,
+        session: SessionManager,
     ) -> None:
         self._vnc = vnc
         self._security = security
+        self._session = session
         self._connection: web.WebSocketResponse | None = None
         self._closing = False
 
@@ -24,6 +27,9 @@ class WebSocketHandler:
             raise web.HTTPServiceUnavailable()
 
         self._security.authorize_websocket(request)
+
+        if not self._session.is_active:
+            raise web.HTTPGone(text="Session ended")
 
         if self._connection is not None:
             raise web.HTTPConflict(text="A viewer is already connected")

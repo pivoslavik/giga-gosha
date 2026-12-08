@@ -12,7 +12,7 @@ class ConnectionSecurity:
         *,
         token: str,
         origin: str,
-        ttl_seconds: int,
+        ttl_seconds: float,
     ) -> None:
         if not re.fullmatch(r"[A-Za-z0-9_-]{32,}", token):
             raise ValueError(
@@ -53,6 +53,23 @@ class ConnectionSecurity:
             raise web.HTTPForbidden()
 
         return await handler(request)
+
+    def authorize_http(self, request: web.Request) -> None:
+        origin = request.headers.get("Origin")
+        if request.method not in {"GET", "HEAD"} or origin is not None:
+            if origin != self._origin:
+                raise web.HTTPForbidden()
+        if self.remaining_seconds <= 0:
+            raise web.HTTPGone(text="Access expired")
+
+        authorization = request.headers.get("Authorization", "")
+        if not authorization.startswith("Bearer "):
+            raise web.HTTPUnauthorized()
+        candidate = authorization.removeprefix("Bearer ")
+        if not candidate.isascii() or not secrets.compare_digest(
+            candidate, self._token
+        ):
+            raise web.HTTPUnauthorized()
 
     def authorize_websocket(self, request: web.Request) -> None:
         if request.headers.get("Origin") != self._origin:
