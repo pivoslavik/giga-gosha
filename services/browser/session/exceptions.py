@@ -1,14 +1,13 @@
-class SessionError(RuntimeError):
-    """Base error for browser sessions."""
+from packages.external_sessions.exceptions import NoSavedSessionError, SessionError
 
 
 class SessionClosedError(SessionError):
     """Raised when an operation requires an active session."""
 
 
-class NoSavedSessionError(SessionError):
-    """Raised when saved authentication is unavailable."""
-
-
 class AuthenticationRequiredError(SessionError):
     """Raised when authentication has not been confirmed."""
+
+
+class LeaseLostError(SessionError):
+    """The worker no longer owns its job."""

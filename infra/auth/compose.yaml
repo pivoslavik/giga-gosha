@@ -1,0 +1,93 @@
+name: giga-gosha-auth-local
+services:
+  postgres:
+    image: postgres:17.11-bookworm
+    environment:
+      POSTGRES_USER: auth
+      POSTGRES_DB: auth
+      POSTGRES_PASSWORD: ${AUTH_POSTGRES_PASSWORD:?Run python infra/auth/setup.py}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ../migrations/000000_create_users.up.sql:/docker-entrypoint-initdb.d/000000.sql:ro
+      - ../migrations/000001_create_external_sessions.up.sql:/docker-entrypoint-initdb.d/000001.sql:ro
+      - ../migrations/000002_create_browser_jobs.up.sql:/docker-entrypoint-initdb.d/000002.sql:ro
+    mem_limit: 384m
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U auth -d auth]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+  integration:
+    build:
+      context: ../..
+      dockerfile: services/integration/Dockerfile
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: auth
+      POSTGRES_DB: auth
+      POSTGRES_PASSWORD: ${AUTH_POSTGRES_PASSWORD:?}
+      POSTGRES_MIN_SIZE: '1'
+      POSTGRES_MAX_SIZE: '3'
+      INTEGRATION_BOT_API_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
+      INTEGRATION_WORKER_TOKEN: ${INTEGRATION_WORKER_TOKEN:?}
+      INTEGRATION_BROWSER_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
+    volumes:
+      - snapshots:/state/browser
+    ports:
+      - '127.0.0.1:8082:8080'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    mem_limit: 192m
+    stop_grace_period: 60s
+  browser:
+    build:
+      context: ../..
+      dockerfile: services/browser/Dockerfile
+    command: [python, -m, services.browser.worker]
+    environment:
+      BROWSER_CONTROL_TOKEN_SHA256: ${BROWSER_CONTROL_TOKEN_SHA256:?}
+      BROWSER_INTEGRATION_URL: http://integration:8080
+      BROWSER_PUBLIC_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
+      BROWSER_PROBES: ${BROWSER_PROBES:-{}}
+    ports:
+      - '127.0.0.1:${AUTH_BROWSER_PORT:-8090}:8080'
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=384m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${BROWSER_SECCOMP_PROFILE:?Use infra/auth/compose.sh}
+    shm_size: 256mb
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 256
+    stop_grace_period: 60s
+  bot:
+    build:
+      context: ../..
+      dockerfile: services/bot/Dockerfile
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in root .env}
+      BOT_INTEGRATION_URL: http://integration:8080
+      BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
+      BOT_HEALTH_PORT: '8080'
+    depends_on:
+      - integration
+    init: true
+    restart: unless-stopped
+    mem_limit: 192m
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${AUTH_SUBNET:-172.30.77.0/24}
+volumes:
+  database:
+  snapshots:

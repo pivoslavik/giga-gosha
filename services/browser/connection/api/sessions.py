@@ -24,6 +24,7 @@ class SessionHandlers:
         return web.json_response(
             {
                 "active": self._session.is_active,
+                "can_save": self._session.can_save,
                 "remaining_seconds": int(self._session.remaining_seconds),
                 "reason": self._session.reason,
             }

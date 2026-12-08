@@ -5,3 +5,8 @@ docs
 .venv
 **/__pycache__
 .ruff_cache
+backups/
+secrets/
+**/.env
+**/*.env
+**/storage-state*.json

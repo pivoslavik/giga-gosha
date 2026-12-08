@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import suppress
+from pathlib import Path
 
 from .commands import create_xvfb_process
 from .exceptions import VirtualDisplayError
@@ -35,12 +36,35 @@ class VirtualDisplay:
                 if self._process.returncode is not None:
                     raise VirtualDisplayError("Xvfb exited during startup")
                 self._name = f":{int(number)}"
+                await self._configure_keyboard()
             except TimeoutError:
                 await self._close()
                 raise VirtualDisplayError("Xvfb startup timed out") from None
             except BaseException:
                 await self._close()
                 raise
+
+    async def _configure_keyboard(self) -> None:
+        keymap = Path(__file__).with_name("keyboard.xkb").read_bytes()
+        process = await asyncio.create_subprocess_exec(
+            "xkbcomp",
+            "-w",
+            "0",
+            "-",
+            self.name,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await asyncio.wait_for(process.communicate(keymap), timeout=5)
+            if process.returncode != 0:
+                raise VirtualDisplayError("Failed to configure keyboard layouts")
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
 
     async def close(self) -> None:
         async with self._lock:

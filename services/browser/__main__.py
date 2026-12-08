@@ -32,9 +32,8 @@ async def close_pool(pool: asyncpg.Pool) -> None:
 async def run_session(config: BrowserConfig) -> None:
     verifier = None
     if config.mode != "delete":
-        assert config.auth_probe_url is not None
-        assert config.auth_selector is not None
-        verifier = AccountPageVerifier(config.auth_probe_url, config.auth_selector)
+        if config.auth_probe_url and config.auth_selector:
+            verifier = AccountPageVerifier(config.auth_probe_url, config.auth_selector)
         if not (config.novnc_path / "core/rfb.js").is_file():
             raise SessionError("noVNC assets are not installed at BROWSER_NOVNC_PATH")
 

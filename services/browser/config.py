@@ -15,8 +15,8 @@ class BrowserConfig(BaseSettings):
     mode: Literal["login", "restore", "delete"] = "login"
 
     host: str = "127.0.0.1"
-    port: int = Field(default=8090, ge=1, le=65535)
-    origin: str = "http://127.0.0.1:8090"
+    port: int = Field(default=8080, ge=1, le=65535)
+    origin: str = "http://127.0.0.1:8080"
 
     ttl_seconds: int = Field(default=900, ge=1, le=86400)
     snapshot_dir: Path = Path("/state/browser")
@@ -26,8 +26,6 @@ class BrowserConfig(BaseSettings):
 
     @model_validator(mode="after")
     def require_authentication_probe(self) -> "BrowserConfig":
-        if self.mode != "delete" and (
-            not self.auth_probe_url or not self.auth_selector
-        ):
-            raise ValueError("Authentication probe URL and selector are required")
+        if bool(self.auth_probe_url) != bool(self.auth_selector):
+            raise ValueError("Provide both authentication probe URL and selector")
         return self

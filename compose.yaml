@@ -1,7 +1,7 @@
 name: giga-gosha
 
 x-app: &app
-  environment:
+  environment: &app-environment
     POSTGRES_HOST: ${POSTGRES_HOST}
     POSTGRES_PORT: ${POSTGRES_PORT}
     POSTGRES_DB: ${POSTGRES_DB}
@@ -26,6 +26,12 @@ x-app: &app
 services:
   bot:
     <<: *app
+    environment:
+      <<: *app-environment
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      BOT_HEALTH_PORT: "8080"
+      BOT_INTEGRATION_URL: ${BOT_INTEGRATION_URL:-http://integration:8080}
+      BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:-}
     build:
       context: .
       dockerfile: services/bot/Dockerfile
@@ -44,6 +50,14 @@ services:
 
   integration:
     <<: *app
+    environment:
+      <<: *app-environment
+      INTEGRATION_BOT_API_TOKEN: ${INTEGRATION_BOT_API_TOKEN:-}
+      INTEGRATION_WORKER_TOKEN: ${INTEGRATION_WORKER_TOKEN:-}
+      INTEGRATION_WORKER_URL: ${INTEGRATION_WORKER_URL:-http://browser:8081}
+      INTEGRATION_BROWSER_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
+    volumes:
+      - browser-snapshots:/state/browser
     build:
       context: .
       dockerfile: services/integration/Dockerfile
@@ -81,5 +95,6 @@ services:
       start_period: 20s
 
 volumes:
+  browser-snapshots:
   postgres-data:
   kafka-data:

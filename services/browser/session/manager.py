@@ -4,17 +4,6 @@ import time
 import asyncpg
 from playwright.async_api import BrowserContext
 
-from packages.runtime.db.external_session.delete import (
-    delete_external_session_from_db,
-)
-from packages.runtime.db.external_session.get import (
-    get_external_session_by_user_id_and_source,
-)
-from packages.runtime.db.external_session.models import ExternalSession
-from packages.runtime.db.external_session.upsert import (
-    upsert_external_session_to_db,
-)
-
 from ..core.browser import BrowserManager
 from ..core.navigation import go_to_platform
 from ..providers.auth import AccountPageVerifier
@@ -23,6 +12,7 @@ from ..virtualization.display import VirtualDisplay
 from ..virtualization.vnc import VncServer
 from .exceptions import NoSavedSessionError, SessionClosedError, SessionError
 from .models import Account
+from .persistence import LocalSessionPersistence, SessionPersistence
 
 
 class SessionManager:
@@ -33,8 +23,9 @@ class SessionManager:
         browser: BrowserManager,
         display: VirtualDisplay,
         vnc: VncServer,
-        store: SnapshotStore,
-        pool: asyncpg.Pool,
+        store: SnapshotStore | None = None,
+        pool: asyncpg.Pool | None = None,
+        persistence: SessionPersistence | None = None,
         verifier: AccountPageVerifier | None,
         ttl_seconds: float,
     ) -> None:
@@ -47,13 +38,17 @@ class SessionManager:
         self._browser = browser
         self._display = display
         self._vnc = vnc
-        self._store = store
-        self._pool = pool
+        if persistence is None:
+            if store is None or pool is None:
+                raise ValueError("Session persistence is required")
+            persistence = LocalSessionPersistence(pool, store)
+        self._persistence = persistence
         self._verifier = verifier
         self._ttl_seconds = ttl_seconds
         self._context: BrowserContext | None = None
         self._deadline: float | None = None
         self._started = False
+        self._interactive = True
         self._closing = False
         self._released = False
         self._lock = asyncio.Lock()
@@ -75,30 +70,41 @@ class SessionManager:
             and self._browser.is_running
         )
 
-    async def start(self, *, restore: bool = False) -> None:
+    @property
+    def resources_released(self) -> bool:
+        return self._released
+
+    @property
+    def can_save(self) -> bool:
+        return self.is_active
+
+    async def start(self, *, restore: bool = False, interactive: bool = True) -> None:
         async with self._lock:
             if self._deadline is not None or self._closing or self.closed.is_set():
                 raise SessionError("Session has already been started or closed")
             verifier = self._verifier
-            if verifier is None:
-                raise SessionError("Authentication verifier is not configured")
-
+            self._interactive = interactive
             self._deadline = time.monotonic() + self._ttl_seconds
             try:
                 async with asyncio.timeout(min(30, self._ttl_seconds)):
                     state = await self._load_snapshot() if restore else None
-                    await self._display.run()
-                    await self._browser.run(headless=False, display=self._display.name)
+                    if interactive:
+                        await self._display.run()
+                    await self._browser.run(
+                        headless=not interactive,
+                        display=self._display.name if interactive else None,
+                    )
                     self._context = await self._browser.create_context(
                         storage_state=state
                     )
                     page = await self._context.new_page()
                     await go_to_platform(page, self.account.source)
-                    if restore:
+                    if restore and verifier is not None:
                         await verifier.require(self._context)
                     if self._closing or self.remaining_seconds <= 0:
                         raise SessionClosedError("Session ended during startup")
-                    await self._vnc.run(self._display.name)
+                    if interactive:
+                        await self._vnc.run(self._display.name)
                     self._started = True
                     self._require_active()
             except BaseException:
@@ -114,25 +120,13 @@ class SessionManager:
         async with self._lock:
             context = self._require_active()
             verifier = self._verifier
-            if verifier is None:
-                raise SessionError("Authentication verifier is not configured")
-
             try:
                 async with asyncio.timeout(min(30, self.remaining_seconds)):
-                    await verifier.require(context)
+                    if verifier is not None:
+                        await verifier.require(context)
                     state = await context.storage_state(indexed_db=True)
                     self._require_active()
-                    reference = self._store.save(self.account, state)
-                    self._require_active()
-                    record = ExternalSession(
-                        user_id=self.account.user_id,
-                        source=self.account.source,
-                        credential_ref=reference,
-                    )
-                    # Keep the new file if commit fails: its outcome may be unknown.
-                    async with self._pool.acquire() as conn:
-                        async with conn.transaction():
-                            await upsert_external_session_to_db(conn, record)
+                    await self._persistence.save(self.account, state)
             except TimeoutError:
                 if self.remaining_seconds <= 0:
                     raise SessionClosedError("Session expired") from None
@@ -162,8 +156,10 @@ class SessionManager:
                 return
             if not (
                 self._browser.is_running
-                and self._display.is_running
-                and self._vnc.is_running
+                and (
+                    not self._interactive
+                    or (self._display.is_running and self._vnc.is_running)
+                )
                 and self._context is not None
                 and self._context.pages
             ):
@@ -175,13 +171,7 @@ class SessionManager:
                 pass
 
     async def _load_snapshot(self) -> dict:
-        async with self._pool.acquire() as conn:
-            record = await get_external_session_by_user_id_and_source(
-                conn, self.account.user_id, self.account.source
-            )
-        if record is None:
-            raise NoSavedSessionError("Saved authentication not found")
-        return self._store.load(self.account, record.credential_ref)
+        return await self._persistence.load(self.account)
 
     async def _finish_locked(self, *, reason: str, delete_saved: bool) -> None:
         if self.closed.is_set() and self._released and not delete_saved:
@@ -193,12 +183,7 @@ class SessionManager:
                 await self._release_safely()
             if delete_saved:
                 async with asyncio.timeout(30):
-                    async with self._pool.acquire() as conn:
-                        async with conn.transaction():
-                            await delete_external_session_from_db(
-                                conn, self.account.user_id, self.account.source
-                            )
-                    self._store.delete_all(self.account)
+                    await self._persistence.delete(self.account)
                 self.reason = "deleted"
         except BaseException:
             if delete_saved:

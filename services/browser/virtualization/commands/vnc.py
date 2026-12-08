@@ -15,7 +15,10 @@ async def create_x11vnc_process(display: str) -> asyncio.subprocess.Process:
         "-forever",
         "-shared",
         "-noxdamage",
-        "-nomodtweak",
+        # Match the viewer's keysyms, including Cyrillic and shifted symbols.
+        "-xkb",
+        "-modtweak",
+        "-add_keysyms",
         "-nolookup",
         "-input",
         "KMB",

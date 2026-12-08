@@ -23,6 +23,7 @@ class BrowserManager:
             self._browser = await self._playwright.chromium.launch(
                 headless=headless,
                 env=environment,
+                chromium_sandbox=True,
             )
         except BaseException:
             await self.close()

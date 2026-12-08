@@ -14,11 +14,13 @@ let rfb;
 let connected = false;
 let busy = false;
 let finished = false;
+let canSave = false;
 
 function disableButtons(disabled) {
   for (const button of buttons) {
     button.disabled = disabled;
   }
+  if (!disabled) save.disabled = !canSave;
 }
 
 async function command(path, successMessage) {
@@ -64,10 +66,18 @@ if (!token) {
   rfb.resizeSession = false;
   rfb.focusOnClick = true;
 
-  rfb.addEventListener("connect", () => {
+  rfb.addEventListener("connect", async () => {
     connected = true;
-    disableButtons(busy || finished);
-    status.textContent = "Браузер подключён";
+    try {
+      const response = await fetch("/api/status", {headers: {Authorization: `Bearer ${token}`}});
+      if (!response.ok) throw new Error("Не удалось получить состояние сессии");
+      const state = await response.json();
+      canSave = state.can_save;
+      status.textContent = canSave ? "Браузер подключён" : "Сессия браузера уже завершена.";
+      disableButtons(busy || finished);
+    } catch (error) {
+      status.textContent = error.message;
+    }
   });
   rfb.addEventListener("disconnect", () => {
     connected = false;
@@ -77,6 +87,6 @@ if (!token) {
   window.addEventListener("pagehide", () => rfb.disconnect());
 }
 
-save.onclick = () => command("/api/save", "Авторизация сохранена, сессия завершена");
+save.onclick = () => command("/api/save", "Сессия браузера сохранена и закрыта");
 end.onclick = () => command("/api/end", "Сессия завершена без сохранения");
 remove.onclick = () => command("/api/delete", "Сохранённая авторизация удалена");

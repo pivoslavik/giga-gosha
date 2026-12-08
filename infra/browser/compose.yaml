@@ -1,0 +1,80 @@
+name: giga-gosha-browser-dev
+
+services:
+  # Trusted local operator only: this process still receives database credentials.
+  browser:
+    image: giga-gosha-browser:0.2.0
+    build:
+      context: ../..
+      dockerfile: services/browser/Dockerfile
+
+    init: true
+    restart: "no"
+
+    env_file:
+      - ../../.env
+      - .env
+
+    environment:
+      BROWSER_HOST: "0.0.0.0"
+      BROWSER_PORT: "8080"
+      BROWSER_ORIGIN: ${BROWSER_ORIGIN:-http://127.0.0.1:8090}
+      BROWSER_MODE: ${BROWSER_MODE:-login}
+      BROWSER_SNAPSHOT_DIR: /state/browser
+      BROWSER_NOVNC_PATH: /opt/noVNC
+      POSTGRES_MIN_SIZE: "1"
+      POSTGRES_MAX_SIZE: "2"
+
+    ports:
+      - "127.0.0.1:${BROWSER_HTTP_PORT:-8090}:8080"
+
+    volumes:
+      - browser-state:/state/browser
+
+    networks:
+      - app
+
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=384m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=${BROWSER_SECCOMP_PROFILE:?Use infra/browser/compose.sh}
+
+    shm_size: 256mb
+    mem_limit: 768m
+    cpus: 1
+    pids_limit: 256
+    stop_grace_period: 60s
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os
+          import urllib.request
+          from urllib.parse import urlsplit
+
+          host = urlsplit(os.environ["BROWSER_ORIGIN"]).netloc
+          request = urllib.request.Request(
+              "http://127.0.0.1:8080/health",
+              headers={"Host": host},
+          )
+          with urllib.request.urlopen(request, timeout=2):
+              pass
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 45s
+
+networks:
+  app:
+    external: true
+    name: ${APP_NETWORK_NAME:-giga-gosha_default}
+
+volumes:
+  browser-state:

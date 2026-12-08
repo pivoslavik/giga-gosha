@@ -9,6 +9,8 @@ async def create_xvfb_process() -> asyncio.subprocess.Process:
         "-screen",
         "0",
         "1280x800x24",
+        # Preserve the configured keymap after xkbcomp disconnects.
+        "-noreset",
         "-nolisten",
         "tcp",
         stdout=asyncio.subprocess.PIPE,
