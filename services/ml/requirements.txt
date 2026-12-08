@@ -1,0 +1,4 @@
+pydantic
+aiokafka
+asyncpg
+sentence-transformers
