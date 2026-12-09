@@ -3,6 +3,8 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from .notifications import ActionNotification, action_notification
+
 from .models import (
     Application,
     ApplicationState,
@@ -53,8 +55,8 @@ class ApplicationsRepository:
                 row = await conn.fetchrow(
                     """INSERT INTO applications (
                         application_id, user_id, source, vacancy_id, resume_id,
-                        score, cover_letter, questions, answers
-                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)
+                        score, cover_letter, questions, answers, vacancy_revision
+                    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
                     ON CONFLICT (user_id, source, vacancy_id) DO NOTHING
                     RETURNING application_id, status""",
                     uuid4(),
@@ -66,6 +68,7 @@ class ApplicationsRepository:
                     candidate.cover_letter,
                     questions,
                     answers,
+                    candidate.vacancy_revision,
                 )
                 created = row is not None
                 if row is None:
@@ -168,7 +171,7 @@ class ApplicationsRepository:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """SELECT a.application_id, a.status,
-                    a.external_application_id, a.sent_at, t.dispatch_id, t.reason
+                    a.external_application_id, a.sent_at, a.action, t.dispatch_id, t.reason
                 FROM applications a
                 JOIN users u ON u.id = a.user_id
                 LEFT JOIN LATERAL (
@@ -182,7 +185,75 @@ class ApplicationsRepository:
             )
         if row is None:
             raise ApplicationNotFound()
-        return ApplicationState.model_validate(dict(row))
+        data = dict(row)
+        if data["action"] is not None:
+            data["action"] = json.loads(data["action"])
+        return ApplicationState.model_validate(data)
+
+    async def get_owned_application(
+        self, application_id: UUID, telegram_id: int
+    ) -> Application:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """SELECT a.* FROM applications a JOIN users u ON u.id = a.user_id
+                WHERE a.application_id = $1 AND u.telegram_id = $2""",
+                application_id,
+                telegram_id,
+            )
+        if row is None:
+            raise ApplicationNotFound()
+        return Application(
+            application_id=row["application_id"],
+            user_id=row["user_id"],
+            source=row["source"],
+            vacancy_id=row["vacancy_id"],
+            resume_id=row["resume_id"],
+            vacancy_revision=row["vacancy_revision"],
+            cover_letter=row["cover_letter"],
+            questions=json.loads(row["questions"]),
+            answers=json.loads(row["answers"]),
+        )
+
+    async def confirm_handoff(
+        self, application: Application, dispatch_id: UUID, result: PlatformResult
+    ) -> bool:
+        if result.status != AttemptStatus.SENT:
+            raise ValueError("Handoff requires platform confirmation")
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                status = await conn.fetchval(
+                    """SELECT status FROM applications WHERE application_id = $1
+                    AND user_id = $2 FOR UPDATE""",
+                    application.application_id,
+                    application.user_id,
+                )
+                if status != ApplicationStatus.AWAITING_USER:
+                    return False
+                confirmed = await conn.fetchval(
+                    """UPDATE application_attempts SET status = 'sent', reason = $3
+                    WHERE dispatch_id = $1 AND application_id = $2 AND status = 'awaiting_user'
+                        AND dispatch_id = (SELECT dispatch_id FROM application_attempts
+                            WHERE application_id = $2 ORDER BY created_at DESC, dispatch_id DESC LIMIT 1)
+                    RETURNING dispatch_id""",
+                    dispatch_id,
+                    application.application_id,
+                    result.reason,
+                )
+                if confirmed is None:
+                    return False
+                await conn.execute(
+                    """UPDATE applications SET status = 'sent', sent_at = $2,
+                    external_application_id = $3, action = NULL WHERE application_id = $1""",
+                    application.application_id,
+                    result.sent_at,
+                    result.external_application_id,
+                )
+                await conn.execute(
+                    """DELETE FROM application_notification_outbox
+                    WHERE application_id = $1 AND published_at IS NULL""",
+                    application.application_id,
+                )
+        return True
 
     async def pending_outbox(self, limit: int = 100) -> list[DispatchCommand]:
         async with self.pool.acquire() as conn:
@@ -264,6 +335,7 @@ class ApplicationsRepository:
                         source=application["source"],
                         vacancy_id=application["vacancy_id"],
                         resume_id=application["resume_id"],
+                        vacancy_revision=application["vacancy_revision"],
                         cover_letter=application["cover_letter"],
                         questions=json.loads(application["questions"]),
                         answers=json.loads(application["answers"]),
@@ -306,6 +378,26 @@ class ApplicationsRepository:
                     attempt.application.application_id,
                 )
                 return started is not None
+
+    async def save_cover_letter(self, attempt: ClaimedAttempt, letter: str) -> bool:
+        async with self.pool.acquire() as conn:
+            saved = await conn.fetchval(
+                """UPDATE applications a SET cover_letter = $3
+                WHERE a.application_id = $1 AND a.status = 'sending'
+                    AND EXISTS (
+                        SELECT 1 FROM application_attempts t
+                        WHERE t.application_id = a.application_id
+                            AND t.dispatch_id = $2 AND t.claim_token = $4
+                            AND t.status = 'sending'
+                            AND t.lease_until > clock_timestamp()
+                            AND t.platform_call_started_at IS NULL
+                    ) RETURNING a.application_id""",
+                attempt.application.application_id,
+                attempt.dispatch_id,
+                letter,
+                attempt.claim_token,
+            )
+        return saved is not None
 
     async def finish(self, attempt: ClaimedAttempt, result: PlatformResult) -> bool:
         async with self.pool.acquire() as conn:
@@ -350,14 +442,50 @@ class ApplicationsRepository:
                 await conn.execute(
                     """UPDATE applications
                     SET status = $2::application_status,
-                        external_application_id = $3, sent_at = $4
+                        external_application_id = $3, sent_at = $4,
+                        action = $5::jsonb,
+                        cover_letter = COALESCE($6, cover_letter)
                     WHERE application_id = $1""",
                     attempt.application.application_id,
                     application_status,
                     result.external_application_id,
                     result.sent_at,
+                    (
+                        result.action.model_dump_json(by_alias=True)
+                        if result.action
+                        else None
+                    ),
+                    result.action.cover_letter if result.action else None,
                 )
+                if result.action is not None:
+                    event = action_notification(attempt, result.action)
+                    await conn.execute(
+                        """INSERT INTO application_notification_outbox
+                        (event_id, application_id, payload) VALUES ($1, $2, $3::jsonb)
+                        ON CONFLICT (event_id) DO NOTHING""",
+                        event.event_id,
+                        attempt.application.application_id,
+                        event.model_dump_json(by_alias=True),
+                    )
                 return True
+
+    async def pending_notifications(self, limit: int = 100) -> list[ActionNotification]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """SELECT payload FROM application_notification_outbox
+                WHERE published_at IS NULL ORDER BY created_at, event_id LIMIT $1""",
+                limit,
+            )
+        return [ActionNotification.model_validate_json(row["payload"]) for row in rows]
+
+    async def mark_notification_published(self, event_id: UUID) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """UPDATE application_notification_outbox
+                SET published_at = clock_timestamp()
+                WHERE event_id = $1 AND published_at IS NULL""",
+                event_id,
+            )
 
     async def recover_expired(self) -> None:
         async with self.pool.acquire() as conn:

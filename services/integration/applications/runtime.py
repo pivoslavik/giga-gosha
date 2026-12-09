@@ -8,7 +8,12 @@ from aiokafka import AIOKafkaProducer
 from packages.applications.repository import ApplicationsRepository
 from packages.platforms import PlatformSource
 
-from .broker import consume_commands, ensure_topics, publish_outbox
+from .broker import (
+    consume_commands,
+    ensure_topics,
+    publish_notifications,
+    publish_outbox,
+)
 from .config import DispatchConfig
 from .platform import Platform
 from .worker import worker_loop
@@ -45,6 +50,9 @@ async def dispatch_runtime(
         components = {
             "publisher": lambda: publish_outbox(repository, producer, config),
             "consumer": lambda: consume_commands(repository, producer, config),
+            "notifications": lambda: publish_notifications(
+                repository, producer, config
+            ),
         }
         if platforms:
             components["worker"] = lambda: worker_loop(repository, platforms)

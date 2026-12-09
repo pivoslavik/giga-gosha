@@ -24,6 +24,14 @@ class BrowserManager:
                 headless=headless,
                 env=environment,
                 chromium_sandbox=True,
+                # The visible window is used for interactive account sign-in.
+                # Keep the remaining Playwright defaults and sandbox enabled.
+                ignore_default_args=["--enable-automation"] if not headless else None,
+                args=(
+                    ["--disable-blink-features=AutomationControlled"]
+                    if not headless
+                    else []
+                ),
             )
         except BaseException:
             await self.close()

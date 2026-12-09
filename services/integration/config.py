@@ -13,3 +13,7 @@ class IntegrationConfig(BaseSettings):
     worker_id: str = "browser-1"
     browser_origin: str = "http://127.0.0.1:8090"
     snapshot_dir: Path = Path("/state/browser")
+    ml_url: str | None = None
+    hh_browser_enabled: bool = False
+    hh_use_default_resume: bool = False
+    habr_browser_enabled: bool = False

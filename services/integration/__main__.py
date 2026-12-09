@@ -1,15 +1,17 @@
 import asyncio
 
-from aiohttp import web
+from aiohttp import ClientSession, web
 from pydantic import ValidationError
 
 from packages.applications.repository import ApplicationsRepository
 from packages.browser_jobs.repository import JobsRepository
 from packages.external_sessions.snapshots import SnapshotStore
+from packages.platforms import PlatformSource
 from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
 from .applications.api import ApplicationsApi
 from .applications.config import DispatchConfig
+from .applications.checks import ApplicationChecks
 from .auth.api import AuthApi
 from .auth.scheduler import Scheduler
 from .config import IntegrationConfig
@@ -45,6 +47,20 @@ async def create_application():
             applications_repository,
             api.authorize_bot,
             dispatch_enabled=dispatch_config.applications_enabled,
+            checks=ApplicationChecks(
+                applications_repository,
+                repository,
+                config.worker_url,
+                config.worker_token.get_secret_value(),
+                {
+                    source
+                    for source, enabled in (
+                        (PlatformSource.HH, config.hh_browser_enabled),
+                        (PlatformSource.HABR, config.habr_browser_enabled),
+                    )
+                    if enabled
+                },
+            ),
         )
         scheduler = Scheduler(repository, config)
         app = web.Application(middlewares=[api.errors], client_max_size=4 * 1024 * 1024)
@@ -54,6 +70,9 @@ async def create_application():
             "/applications/{application_id}/dispatch", applications_api.dispatch
         )
         app.router.add_get("/applications/{application_id}", applications_api.state)
+        app.router.add_post(
+            "/applications/{application_id}/check", applications_api.check
+        )
         app.router.add_post("/jobs", api.create)
         app.router.add_get("/jobs/notifications", api.notifications)
         app.router.add_get("/jobs/{id}", api.owned)
@@ -70,12 +89,54 @@ async def create_application():
         app.on_cleanup.append(cleanup.close)
         if dispatch_config.applications_enabled:
             from .applications.runtime import dispatch_runtime
+            from .applications.habr import HabrPlatform
+            from .applications.hh import HHPlatform
+            from .applications.browser import (
+                BrowserApplicationsClient,
+                HHBrowserGateway,
+                HabrBrowserGateway,
+            )
+            from .applications.preparation import ApplicationPreparation, MLCoverLetters
 
             async def applications_context(app):
-                async with dispatch_runtime(
-                    applications_repository, {}, dispatch_config
-                ):
-                    yield
+                async with ClientSession() as session:
+                    letters = (
+                        MLCoverLetters(session, config.ml_url)
+                        if config.ml_url
+                        else None
+                    )
+                    preparation = ApplicationPreparation(letters)
+                    browser_client = BrowserApplicationsClient(
+                        session,
+                        config.worker_url,
+                        config.worker_token.get_secret_value(),
+                    )
+                    hh_gateway = (
+                        HHBrowserGateway(
+                            repository,
+                            browser_client,
+                            use_default_resume=config.hh_use_default_resume,
+                        )
+                        if config.hh_browser_enabled
+                        else None
+                    )
+                    habr_gateway = (
+                        HabrBrowserGateway(repository, browser_client)
+                        if config.habr_browser_enabled
+                        else None
+                    )
+                    platforms = {
+                        PlatformSource.HH: HHPlatform(
+                            preparation,
+                            hh_gateway,
+                            auto_apply_enabled=config.hh_browser_enabled,
+                        ),
+                        PlatformSource.HABR: HabrPlatform(preparation, habr_gateway),
+                    }
+                    async with dispatch_runtime(
+                        applications_repository, platforms, dispatch_config
+                    ):
+                        yield
 
             app.cleanup_ctx.append(applications_context)
         return app

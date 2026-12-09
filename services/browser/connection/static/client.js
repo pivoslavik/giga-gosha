@@ -1,4 +1,5 @@
 import RFB from "/novnc/core/rfb.js";
+import KeyTable from "/novnc/core/input/keysym.js";
 
 const status = document.querySelector("#status");
 const screen = document.querySelector("#screen");
@@ -16,6 +17,22 @@ let busy = false;
 let finished = false;
 let canSave = false;
 
+function releaseModifiers() {
+  if (!connected || rfb.viewOnly) return;
+  for (const [keysym, code] of [
+    [KeyTable.XK_Control_L, "ControlLeft"],
+    [KeyTable.XK_Control_R, "ControlRight"],
+    [KeyTable.XK_Shift_L, "ShiftLeft"],
+    [KeyTable.XK_Shift_R, "ShiftRight"],
+    [KeyTable.XK_Alt_L, "AltLeft"],
+    [KeyTable.XK_Alt_R, "AltRight"],
+    [KeyTable.XK_Super_L, "MetaLeft"],
+    [KeyTable.XK_Super_R, "MetaRight"],
+  ]) {
+    rfb.sendKey(keysym, code, false);
+  }
+}
+
 function disableButtons(disabled) {
   for (const button of buttons) {
     button.disabled = disabled;
@@ -27,6 +44,7 @@ async function command(path, successMessage) {
   if (busy || finished) return;
   busy = true;
   disableButtons(true);
+  releaseModifiers();
   rfb.viewOnly = true;
 
   try {
@@ -65,6 +83,17 @@ if (!token) {
   rfb.scaleViewport = true;
   rfb.resizeSession = false;
   rfb.focusOnClick = true;
+
+  screen.addEventListener("focusout", (event) => {
+    if (!connected || rfb.viewOnly || screen.contains(event.relatedTarget)) return;
+    // noVNC 1.6 releases held keys when the window blurs, but not when
+    // focus moves from its canvas to controls in this same window.
+    // Send releases before viewOnly: noVNC suppresses them once it is enabled.
+    releaseModifiers();
+    // Also clear noVNC's local bookkeeping for previously held keys.
+    rfb.viewOnly = true;
+    rfb.viewOnly = false;
+  });
 
   rfb.addEventListener("connect", async () => {
     connected = true;

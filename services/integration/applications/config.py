@@ -12,3 +12,4 @@ class DispatchConfig(BaseSettings):
     applications_group: str = "integration.applications.v1"
     applications_partitions: int = Field(default=1, ge=1)
     applications_replication_factor: int = Field(default=1, ge=1)
+    notifications_topic: str = "notifications.requested"

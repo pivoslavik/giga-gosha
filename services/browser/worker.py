@@ -24,6 +24,7 @@ from .session.remote import RemoteSessionPersistence
 from .virtualization.display import VirtualDisplay
 from .virtualization.vnc import VncServer
 from .worker_config import WorkerConfig
+from .applications.api import ApplicationsApi
 
 
 class WorkerControl:
@@ -232,14 +233,20 @@ async def main():
     config = WorkerConfig()
     client = ClientSession(timeout=ClientTimeout(total=10))
     control = WorkerControl(config, client)
-    app = web.Application(client_max_size=4096)
+    applications = ApplicationsApi(control)
+    app = web.Application(client_max_size=128 * 1024)
     app.router.add_get("/health", control.health)
+    app.router.add_post("/control/applications/prepare", applications.prepare)
+    app.router.add_post("/control/applications/send", applications.send)
+    app.router.add_post("/control/applications/close", applications.close)
+    app.router.add_post("/control/applications/status", applications.status)
     app.router.add_get("/control/state", control.state)
     app.router.add_post("/control/start", control.start)
     app.router.add_post("/control/heartbeat", control.heartbeat)
     app.router.add_post("/control/cancel", control.cancel)
     app.router.add_post("/control/release", control.release)
     app.on_shutdown.append(control.shutdown)
+    app.on_shutdown.append(applications.shutdown)
     runner = web.AppRunner(app, access_log=None)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
