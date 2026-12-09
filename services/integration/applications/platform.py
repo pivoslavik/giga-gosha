@@ -1,10 +1,12 @@
 from typing import Protocol
 
-from packages.applications.models import Application, PlatformResult
+from packages.applications.models import Application, ApplicationAction, PlatformResult
 
 
 class PreparationNeedsUser(Exception):
-    pass
+    def __init__(self, action: ApplicationAction) -> None:
+        super().__init__(action.reason)
+        self.action = action
 
 
 class PreparedApplication(Protocol):

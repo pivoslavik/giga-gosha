@@ -11,6 +11,9 @@ services:
       - ../migrations/000000_create_users.up.sql:/docker-entrypoint-initdb.d/000000.sql:ro
       - ../migrations/000001_create_external_sessions.up.sql:/docker-entrypoint-initdb.d/000001.sql:ro
       - ../migrations/000002_create_browser_jobs.up.sql:/docker-entrypoint-initdb.d/000002.sql:ro
+      - ../migrations/000003_create_applications.up.sql:/docker-entrypoint-initdb.d/000003.sql:ro
+      - ../migrations/000004_application_actions.up.sql:/docker-entrypoint-initdb.d/000004.sql:ro
+      - ../migrations/000005_application_notifications.up.sql:/docker-entrypoint-initdb.d/000005.sql:ro
     mem_limit: 384m
     healthcheck:
       test: [CMD-SHELL, pg_isready -U auth -d auth]
@@ -32,6 +35,13 @@ services:
       INTEGRATION_BOT_API_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
       INTEGRATION_WORKER_TOKEN: ${INTEGRATION_WORKER_TOKEN:?}
       INTEGRATION_BROWSER_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
+      INTEGRATION_HH_BROWSER_ENABLED: ${INTEGRATION_HH_BROWSER_ENABLED:-false}
+      INTEGRATION_HH_USE_DEFAULT_RESUME: ${INTEGRATION_HH_USE_DEFAULT_RESUME:-false}
+      INTEGRATION_HABR_BROWSER_ENABLED: ${INTEGRATION_HABR_BROWSER_ENABLED:-false}
+      INTEGRATION_ML_URL: ${INTEGRATION_ML_URL:-}
+      KAFKA_APPLICATIONS_ENABLED: ${KAFKA_APPLICATIONS_ENABLED:-false}
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-notifications.requested}
     volumes:
       - snapshots:/state/browser
     ports:
@@ -39,6 +49,9 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
+        required: false
     restart: unless-stopped
     init: true
     mem_limit: 192m
@@ -65,10 +78,28 @@ services:
       - no-new-privileges:true
       - seccomp=${BROWSER_SECCOMP_PROFILE:?Use infra/auth/compose.sh}
     shm_size: 256mb
-    mem_limit: 768m
+    mem_limit: 1536m
     cpus: 1
-    pids_limit: 256
+    pids_limit: 512
     stop_grace_period: 60s
+  kafka:
+    profiles: [applications]
+    image: apache/kafka:4.0.1
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:-4L6g3nShT-eMCtK--X86sw}
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
+    volumes:
+      - ../kafka/server.properties:/mnt/shared/config/server.properties:ro,z
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD-SHELL, /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
   bot:
     build:
       context: ../..
@@ -77,6 +108,14 @@ services:
       BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in root .env}
       BOT_INTEGRATION_URL: http://integration:8080
       BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: '5432'
+      POSTGRES_USER: auth
+      POSTGRES_DB: auth
+      POSTGRES_PASSWORD: ${AUTH_POSTGRES_PASSWORD:?}
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-notifications.requested}
+      BOT_KAFKA_NOTIFICATIONS_ENABLED: ${BOT_KAFKA_NOTIFICATIONS_ENABLED:-false}
       BOT_HEALTH_PORT: '8080'
     depends_on:
       - integration
@@ -91,3 +130,4 @@ networks:
 volumes:
   database:
   snapshots:
+  kafka-data:

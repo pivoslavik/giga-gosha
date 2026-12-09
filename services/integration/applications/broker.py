@@ -19,7 +19,11 @@ async def ensure_topics(config: DispatchConfig) -> None:
     admin = AIOKafkaAdminClient(bootstrap_servers=config.brokers)
     try:
         await admin.start()
-        for name in (config.applications_topic, config.applications_dlq_topic):
+        for name in (
+            config.applications_topic,
+            config.applications_dlq_topic,
+            config.notifications_topic,
+        ):
             try:
                 await admin.create_topics(
                     [
@@ -83,6 +87,32 @@ async def consume_commands(
             await consumer.commit({partition: message.offset + 1})
     finally:
         await consumer.stop()
+
+
+async def publish_notifications(
+    repository: ApplicationsRepository,
+    producer: AIOKafkaProducer,
+    config: DispatchConfig,
+) -> None:
+    while True:
+        if not await publish_notifications_once(repository, producer, config):
+            await asyncio.sleep(1)
+
+
+async def publish_notifications_once(
+    repository: ApplicationsRepository,
+    producer: AIOKafkaProducer,
+    config: DispatchConfig,
+) -> int:
+    events = await repository.pending_notifications()
+    for event in events:
+        await producer.send_and_wait(
+            config.notifications_topic,
+            key=event.payload.user_id.encode(),
+            value=event.model_dump_json(by_alias=True).encode(),
+        )
+        await repository.mark_notification_published(event.event_id)
+    return len(events)
 
 
 async def accept_message(

@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from uuid import UUID
 
-from aiohttp import web
+from aiohttp import ClientError, web
 from pydantic import BaseModel
 
 from packages.applications.models import (
@@ -14,6 +14,7 @@ from packages.applications.repository import (
     ApplicationsRepository,
     DispatchNotAllowed,
 )
+from .browser import BrowserUnavailable
 
 
 def model_response(model: BaseModel, *, status: int = 200) -> web.Response:
@@ -27,10 +28,12 @@ class ApplicationsApi:
         authorize_bot: Callable[[web.Request], None],
         *,
         dispatch_enabled: bool,
+        checks=None,
     ):
         self.repository = repository
         self.authorize_bot = authorize_bot
         self.dispatch_enabled = dispatch_enabled
+        self.checks = checks
 
     async def create(self, request: web.Request) -> web.Response:
         self.authorize_bot(request)
@@ -75,4 +78,24 @@ class ApplicationsApi:
             state = await self.repository.get_owned(application_id, telegram_id)
         except ApplicationNotFound:
             raise web.HTTPNotFound(text="Application not found") from None
+        return model_response(state)
+
+    async def check(self, request: web.Request) -> web.Response:
+        self.authorize_bot(request)
+        application_id = UUID(request.match_info["application_id"])
+        telegram_id = int(request.query["telegram_id"])
+        if not 0 < telegram_id < 2**63:
+            raise web.HTTPBadRequest(text="Invalid telegram_id")
+        if self.checks is None:
+            raise web.HTTPServiceUnavailable(
+                text="Browser confirmation is not configured"
+            )
+        try:
+            state = await self.checks.confirm(application_id, telegram_id)
+        except ApplicationNotFound:
+            raise web.HTTPNotFound(text="Application not found") from None
+        except (BrowserUnavailable, ClientError, TimeoutError):
+            raise web.HTTPServiceUnavailable(
+                text="Browser confirmation is unavailable"
+            ) from None
         return model_response(state)

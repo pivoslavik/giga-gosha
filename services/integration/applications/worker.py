@@ -33,12 +33,13 @@ async def execute_attempt(
     try:
         async with asyncio.timeout(60):
             prepared = await platform.prepare(attempt.application)
-    except PreparationNeedsUser:
+    except PreparationNeedsUser as error:
         await repository.finish(
             attempt,
             PlatformResult(
                 status=AttemptStatus.AWAITING_USER,
-                reason="preparation_requires_user",
+                reason=error.action.reason,
+                action=error.action,
             ),
         )
         return
@@ -53,6 +54,11 @@ async def execute_attempt(
         return
 
     try:
+        letter = getattr(prepared, "cover_letter", None)
+        if letter is not None and not await repository.save_cover_letter(
+            attempt, letter
+        ):
+            raise LeaseLost("Preparation can no longer be saved")
         if not await repository.mark_call_started(attempt):
             raise LeaseLost("Platform call is no longer allowed")
         try:

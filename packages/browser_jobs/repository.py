@@ -14,6 +14,37 @@ class JobsRepository:
     def __init__(self, pool: asyncpg.Pool):
         self.pool = pool
 
+    async def application_session(self, user_id, source):
+        return await self.one(
+            """SELECT id, attempt, user_id, source FROM browser_jobs
+            WHERE user_id = $1 AND source = $2 AND status = 'ready'
+                AND kind IN ('login', 'restore') AND NOT cancel_requested
+                AND lease_until > clock_timestamp()
+            ORDER BY created_at DESC LIMIT 1""",
+            user_id,
+            source.value,
+        )
+
+    async def restore_for_application(self, user_id, source):
+        # Reuse the owner's account menu. Never invent a Telegram recipient or
+        # start a login without a saved, account-scoped snapshot.
+        return await self.one(
+            """INSERT INTO browser_jobs(id,user_id,source,kind,message_id)
+            SELECT $3,u.id,$2,'restore',previous.message_id
+            FROM users u
+            JOIN external_sessions s ON s.user_id=u.id AND s.source=$2
+            CROSS JOIN LATERAL (
+                SELECT message_id FROM browser_jobs
+                WHERE user_id=u.id AND source=$2 ORDER BY created_at DESC LIMIT 1
+            ) previous
+            WHERE u.id=$1
+            ON CONFLICT DO NOTHING
+            RETURNING id,kind""",
+            user_id,
+            source.value,
+            uuid.uuid4(),
+        )
+
     async def one(self, query, *args):
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(query, *args)
