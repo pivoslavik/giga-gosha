@@ -48,6 +48,7 @@ class ApplicationCandidate(Model):
     source: PlatformSource
     vacancy_id: str = Field(min_length=1)
     resume_id: str = Field(min_length=1)
+    vacancy_revision: int | None = Field(default=None, gt=0)
     score: FiniteFloat | None = None
     cover_letter: str | None = None
     questions: list[dict[str, Any]] = Field(default_factory=list)
@@ -75,6 +76,23 @@ class DispatchResponse(Model):
     dispatch_id: UUID
 
 
+class UserQuestion(Model):
+    model_config = ConfigDict(populate_by_name=True)
+
+    question_id: str = Field(alias="questionId", min_length=1)
+    text: str = Field(min_length=1)
+
+
+class ApplicationAction(Model):
+    reason: str = Field(min_length=1)
+    vacancy_url: str = Field(
+        pattern=r"^https://(hh\.ru/vacancy|career\.habr\.com/vacancies)/[0-9]+$"
+    )
+    cover_letter: str | None = Field(default=None, min_length=1)
+    instructions: str = Field(min_length=1)
+    questions: list[UserQuestion] = Field(default_factory=list)
+
+
 class ApplicationState(Model):
     application_id: UUID
     status: ApplicationStatus
@@ -82,6 +100,7 @@ class ApplicationState(Model):
     reason: str | None = None
     external_application_id: str | None = None
     sent_at: AwareDatetime | None = None
+    action: ApplicationAction | None = None
 
 
 class Application(Model):
@@ -90,6 +109,7 @@ class Application(Model):
     source: PlatformSource
     vacancy_id: str = Field(min_length=1)
     resume_id: str = Field(min_length=1)
+    vacancy_revision: int | None = Field(default=None, gt=0)
     cover_letter: str | None = None
     questions: list[dict[str, Any]] = Field(default_factory=list)
     answers: dict[str, Any] = Field(default_factory=dict)
@@ -106,9 +126,14 @@ class PlatformResult(Model):
     reason: str | None = None
     external_application_id: str | None = None
     sent_at: AwareDatetime | None = None
+    action: ApplicationAction | None = None
 
     @model_validator(mode="after")
     def validate_result(self) -> Self:
+        if self.action is not None and self.status != AttemptStatus.AWAITING_USER:
+            raise ValueError("Only awaiting_user may contain an action")
+        if self.action is not None and self.reason != self.action.reason:
+            raise ValueError("Action and result reasons must match")
         if self.status in {AttemptStatus.QUEUED, AttemptStatus.SENDING}:
             raise ValueError("Platform result must be terminal")
         if self.status == AttemptStatus.SENT:

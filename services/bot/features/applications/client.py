@@ -98,3 +98,11 @@ class ApplicationsClient:
             ApplicationState,
             params={"telegram_id": str(telegram_id)},
         )
+
+    async def check(self, application_id: UUID, telegram_id: int) -> ApplicationState:
+        return await self._request(
+            "POST",
+            f"/applications/{application_id}/check",
+            ApplicationState,
+            params={"telegram_id": str(telegram_id)},
+        )

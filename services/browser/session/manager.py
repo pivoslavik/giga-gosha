@@ -149,6 +149,10 @@ class SessionManager:
     def begin_shutdown(self) -> None:
         self._closing = True
 
+    async def application_page(self):
+        async with self._lock:
+            return await self._require_active().new_page()
+
     async def watch(self) -> None:
         while not self.closed.is_set():
             if self.remaining_seconds <= 0:
