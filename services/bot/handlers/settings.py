@@ -104,12 +104,14 @@ def create_options_keyboard(
 
 
 def format_settings(settings: ProfileSettings) -> str:
-    specializations = ", ".join(
-        SPECIALIZATIONS[item] for item in settings.specializations
-    ) or "Не выбраны"
-    schedules = ", ".join(
-        SCHEDULES[item] for item in settings.preferred_schedules
-    ) or "Любой график"
+    specializations = (
+        ", ".join(SPECIALIZATIONS[item] for item in settings.specializations)
+        or "Не выбраны"
+    )
+    schedules = (
+        ", ".join(SCHEDULES[item] for item in settings.preferred_schedules)
+        or "Любой график"
+    )
     city = html.escape(settings.city) if settings.city else "Не указан"
     return (
         "⚙️ <b>Настройки профиля</b>\n\n"
