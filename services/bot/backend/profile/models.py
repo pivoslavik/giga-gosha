@@ -43,8 +43,6 @@ class ProfileSettings(BaseModel):
             "specializations": [item.value for item in self.specializations],
             "city": self.city,
             "willingToRelocate": self.willing_to_relocate,
-            "preferredSchedules": [
-                item.value for item in self.preferred_schedules
-            ],
+            "preferredSchedules": [item.value for item in self.preferred_schedules],
             "autoApplyEnabled": self.auto_apply_enabled,
         }
