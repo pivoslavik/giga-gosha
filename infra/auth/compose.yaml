@@ -15,6 +15,7 @@ services:
       - ../migrations/000004_application_actions.up.sql:/docker-entrypoint-initdb.d/000004.sql:ro
       - ../migrations/000005_application_notifications.up.sql:/docker-entrypoint-initdb.d/000005.sql:ro
       - ../migrations/000006_create_user_settings.up.sql:/docker-entrypoint-initdb.d/000006.sql:ro
+      - ../migrations/000007_create_resumes.up.sql:/docker-entrypoint-initdb.d/000007.sql:ro
     mem_limit: 384m
     healthcheck:
       test: [CMD-SHELL, pg_isready -U auth -d auth]
@@ -109,6 +110,7 @@ services:
       BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in root .env}
       BOT_INTEGRATION_URL: http://integration:8080
       BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
+      BOT_ML_URL: ${BOT_ML_URL:-http://ml:8080}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: '5432'
       POSTGRES_USER: auth
