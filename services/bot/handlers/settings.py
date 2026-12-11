@@ -202,9 +202,12 @@ def setup_settings_handler(profile_service: ProfileService) -> Router:
         user_id = int(raw_user_id)
         settings = await owned_settings(user_id, callback.from_user.id)
         if specialization in settings.specializations:
-            settings.specializations = [
+            remaining = [
                 item for item in settings.specializations if item != specialization
             ]
+            if not remaining:
+                settings.auto_apply_enabled = False
+            settings.specializations = remaining
         else:
             settings.specializations.append(specialization)
 
