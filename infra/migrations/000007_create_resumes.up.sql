@@ -13,5 +13,3 @@ CREATE TABLE resume_to_user (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT uq_resume_to_user_platform UNIQUE (user_id, source)
 );
-
-CREATE INDEX idx_resume_to_user_user_id ON resume_to_user (user_id);
