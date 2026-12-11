@@ -145,9 +145,9 @@ def setup_resumes_handler(
     ) -> None:
         document = message.document
         filename = document.file_name or ""
-        if (
-            not filename.lower().endswith(".pdf")
-            or document.mime_type not in (None, "application/pdf")
+        if not filename.lower().endswith(".pdf") or document.mime_type not in (
+            None,
+            "application/pdf",
         ):
             await message.answer("Подходит только файл PDF. Отправьте другой файл.")
             return
