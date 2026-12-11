@@ -1,447 +1,255 @@
+import html
 
-from aiogram import Router, F
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    Message,
     CallbackQuery,
-    InlineKeyboardMarkup,
     InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
 )
+from pydantic import ValidationError
 
-from services.bot.backend.profile.service import ProfileService
+from packages.contracts.profile import SCHEDULES, SPECIALIZATIONS
 from services.bot.backend.profile.models import ProfileSettings
-from packages.contracts.profile import (
-    SPECIALIZATIONS,
-    SCHEDULES,
-)
+from services.bot.backend.profile.service import ProfileService
 
 
 class SettingsStates(StatesGroup):
     waiting_for_city = State()
 
 
-def create_settings_keyboard(
-    settings: ProfileSettings,
-) -> InlineKeyboardMarkup:
+def create_settings_keyboard(settings: ProfileSettings) -> InlineKeyboardMarkup:
+    user_id = settings.user_id
     return InlineKeyboardMarkup(
         inline_keyboard=[
+            [InlineKeyboardButton(text="💻 Направления", callback_data=f"settings:specializations:{user_id}")],
+            [InlineKeyboardButton(text="🕒 График работы", callback_data=f"settings:schedules:{user_id}")],
+            [InlineKeyboardButton(text="🏙 Изменить город", callback_data=f"settings:city:{user_id}")],
             [
                 InlineKeyboardButton(
-                    text="💻 Направления",
-                    callback_data="settings:specializations",
+                    text="✅ Готов к переезду" if settings.willing_to_relocate else "❌ Не готов к переезду",
+                    callback_data=f"settings:relocation:{user_id}",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🕒 График работы",
-                    callback_data="settings:schedules",
+                    text="🟢 Автоотклики включены" if settings.auto_apply_enabled else "⚪ Автоотклики выключены",
+                    callback_data=f"settings:auto_apply:{user_id}",
                 )
             ],
-            [
-                InlineKeyboardButton(
-                    text="🏙 Изменить город",
-                    callback_data="settings:city",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=(
-                        "✅ Готов к переезду"
-                        if settings.willing_to_relocate
-                        else "❌ Не готов к переезду"
-                    ),
-                    callback_data="settings:relocation",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text=(
-                        "🟢 Автоотклики включены"
-                        if settings.auto_apply_enabled
-                        else "⚪ Автоотклики выключены"
-                    ),
-                    callback_data="settings:auto_apply",
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="🔄 Обновить настройки",
-                    callback_data="settings:refresh",
-                )
-            ],
+            [InlineKeyboardButton(text="🔄 Обновить настройки", callback_data=f"settings:refresh:{user_id}")],
         ]
     )
 
 
-def create_options_keyboard(
-    options: dict[str, str],
-    selected: list[str],
-    prefix: str,
-) -> InlineKeyboardMarkup:
-    buttons = []
-
-    for code, title in options.items():
-        mark = "✅" if code in selected else "⬜"
-
-        buttons.append([
+def create_options_keyboard(options, selected, prefix: str, user_id: int) -> InlineKeyboardMarkup:
+    buttons = [
+        [
             InlineKeyboardButton(
-                text=f"{mark} {title}",
-                callback_data=f"{prefix}:toggle:{code}",
+                text=f"{'✅' if code in selected else '⬜'} {title}",
+                callback_data=f"{prefix}:{user_id}:{code}",
             )
-        ])
-
-    buttons.append([
-        InlineKeyboardButton(
-            text="↩️ Назад к настройкам",
-            callback_data="settings:refresh",
-        )
-    ])
-
+        ]
+        for code, title in options.items()
+    ]
+    buttons.append(
+        [InlineKeyboardButton(text="↩️ Назад к настройкам", callback_data=f"settings:refresh:{user_id}")]
+    )
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 def format_settings(settings: ProfileSettings) -> str:
-    specializations = (
-        ", ".join(
-            SPECIALIZATIONS[code]
-            for code in settings.specializations
-            if code in SPECIALIZATIONS
-        )
-        if settings.specializations
-        else "Не выбраны"
-    )
-
-    schedules = (
-        ", ".join(
-            SCHEDULES[code]
-            for code in settings.preferred_schedules
-            if code in SCHEDULES
-        )
-        if settings.preferred_schedules
-        else "Любой график"
-    )
-
+    specializations = ", ".join(SPECIALIZATIONS[item] for item in settings.specializations) or "Не выбраны"
+    schedules = ", ".join(SCHEDULES[item] for item in settings.preferred_schedules) or "Любой график"
+    city = html.escape(settings.city) if settings.city else "Не указан"
     return (
         "⚙️ <b>Настройки профиля</b>\n\n"
         f"Направления: {specializations}\n"
-        f"Город: {settings.city or 'Не указан'}\n"
-        f"Готовность к переезду: "
-        f"{'Да' if settings.willing_to_relocate else 'Нет'}\n"
+        f"Город: {city}\n"
+        f"Готовность к переезду: {'Да' if settings.willing_to_relocate else 'Нет'}\n"
         f"График: {schedules}\n"
-        f"Автоотклики: "
-        f"{'Включены' if settings.auto_apply_enabled else 'Выключены'}\n\n"
+        f"Автоотклики: {'Включены' if settings.auto_apply_enabled else 'Выключены'}\n\n"
         f"<i>Версия настроек: {settings.settings_revision}</i>\n\n"
         "Выбери параметр для изменения."
     )
 
 
-def setup_settings_handler(
-    profile_service: ProfileService,
-) -> Router:
+def setup_settings_handler(profile_service: ProfileService) -> Router:
     router = Router()
 
-    async def get_user_settings(
-        telegram_user_id: int,
-    ) -> ProfileSettings:
-        settings = await profile_service.get_settings(
-            telegram_user_id
-        )
-
-        if settings is None:
-            settings = await profile_service.register_user(
-                telegram_user_id
-            )
-
+    async def settings_for_telegram_user(telegram_id: int) -> ProfileSettings:
+        user_id = await profile_service.get_user_id(telegram_id)
+        if user_id is None:
+            return await profile_service.register_user(telegram_id)
+        settings = await profile_service.get_settings(user_id)
+        if settings.telegram_user_id != telegram_id:
+            raise PermissionError("The profile does not belong to this Telegram user")
         return settings
 
-    async def show_main_menu(message: Message) -> None:
-        settings = await get_user_settings(message.from_user.id)
+    async def owned_settings(user_id: int, telegram_id: int) -> ProfileSettings:
+        settings = await profile_service.get_settings(user_id)
+        if settings.telegram_user_id != telegram_id:
+            raise PermissionError("The profile does not belong to this Telegram user")
+        return settings
 
+    async def edit_message(callback: CallbackQuery, text: str, keyboard: InlineKeyboardMarkup) -> None:
+        if isinstance(callback.message, Message):
+            await callback.message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+
+    @router.message(Command("settings"))
+    async def show_settings(message: Message) -> None:
+        settings = await settings_for_telegram_user(message.from_user.id)
         await message.answer(
             format_settings(settings),
             reply_markup=create_settings_keyboard(settings),
             parse_mode="HTML",
         )
 
-    async def update_message(
-        callback: CallbackQuery,
-        text: str,
-        keyboard: InlineKeyboardMarkup,
-    ) -> None:
-        if isinstance(callback.message, Message):
-            await callback.message.edit_text(
-                text,
-                reply_markup=keyboard,
-                parse_mode="HTML",
-            )
-
-    @router.message(Command("settings"))
-    async def settings_handler(message: Message) -> None:
-        await show_main_menu(message)
-
-    @router.callback_query(F.data == "settings:refresh")
+    @router.callback_query(F.data.startswith("settings:refresh:"))
     async def refresh_settings(callback: CallbackQuery) -> None:
-        settings = await get_user_settings(callback.from_user.id)
-
-        await update_message(
-            callback,
-            format_settings(settings),
-            create_settings_keyboard(settings),
-        )
-
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        settings = await owned_settings(user_id, callback.from_user.id)
+        await edit_message(callback, format_settings(settings), create_settings_keyboard(settings))
         await callback.answer()
 
-    @router.callback_query(F.data == "settings:specializations")
-    async def show_specializations(
-        callback: CallbackQuery,
-    ) -> None:
-        settings = await get_user_settings(callback.from_user.id)
-
-        await update_message(
-            callback,
-            "💻 <b>Выбери направления поиска</b>\n\n"
-            "Можно выбрать несколько вариантов.",
-            create_options_keyboard(
-                SPECIALIZATIONS,
-                settings.specializations,
-                "spec",
-            ),
-        )
-
+    @router.callback_query(F.data.startswith("settings:specializations:"))
+    async def show_specializations(callback: CallbackQuery) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        settings = await owned_settings(user_id, callback.from_user.id)
+        keyboard = create_options_keyboard(SPECIALIZATIONS, settings.specializations, "spec", user_id)
+        await edit_message(callback, "💻 <b>Выбери направления поиска</b>\n\nМожно выбрать несколько вариантов.", keyboard)
         await callback.answer()
 
-    @router.callback_query(F.data.startswith("spec:toggle:"))
-    async def toggle_specialization(
-        callback: CallbackQuery,
-    ) -> None:
-        code = callback.data.split(":")[-1]
-
+    @router.callback_query(F.data.startswith("spec:"))
+    async def toggle_specialization(callback: CallbackQuery) -> None:
+        _, raw_user_id, code = callback.data.split(":", 2)
+        user_id = int(raw_user_id)
         if code not in SPECIALIZATIONS:
-            await callback.answer(
-                "Неизвестное направление",
-                show_alert=True,
-            )
+            await callback.answer("Unknown specialization", show_alert=True)
             return
-
-        def change(settings: ProfileSettings) -> None:
-            if code in settings.specializations:
-                settings.specializations.remove(code)
-            else:
-                settings.specializations.append(code)
-
-        settings = await profile_service.mutate_settings(
-            callback.from_user.id,
-            change,
-        )
-
-        await update_message(
-            callback,
-            "💻 <b>Выбери направления поиска</b>\n\n"
-            "Можно выбрать несколько вариантов.",
-            create_options_keyboard(
-                SPECIALIZATIONS,
-                settings.specializations,
-                "spec",
-            ),
-        )
-
+        settings = await owned_settings(user_id, callback.from_user.id)
+        if code in settings.specializations:
+            settings.specializations.remove(code)
+        else:
+            settings.specializations.append(code)
+        await profile_service.update_settings(settings)
+        keyboard = create_options_keyboard(SPECIALIZATIONS, settings.specializations, "spec", user_id)
+        await edit_message(callback, "💻 <b>Выбери направления поиска</b>\n\nМожно выбрать несколько вариантов.", keyboard)
         await callback.answer("Выбор сохранён")
 
-    @router.callback_query(F.data == "settings:schedules")
-    async def show_schedules(
-        callback: CallbackQuery,
-    ) -> None:
-        settings = await get_user_settings(callback.from_user.id)
-
-        await update_message(
+    @router.callback_query(F.data.startswith("settings:schedules:"))
+    async def show_schedules(callback: CallbackQuery) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        settings = await owned_settings(user_id, callback.from_user.id)
+        keyboard = create_options_keyboard(SCHEDULES, settings.preferred_schedules, "schedule", user_id)
+        await edit_message(
             callback,
-            "🕒 <b>Выбери предпочтительный график</b>\n\n"
-            "Если ничего не выбрано, подходят вакансии с любым графиком.",
-            create_options_keyboard(
-                SCHEDULES,
-                settings.preferred_schedules,
-                "schedule",
-            ),
+            "🕒 <b>Выбери предпочтительный график</b>\n\nЕсли ничего не выбрано, подходят вакансии с любым графиком.",
+            keyboard,
         )
-
         await callback.answer()
 
-    @router.callback_query(F.data.startswith("schedule:toggle:"))
-    async def toggle_schedule(
-        callback: CallbackQuery,
-    ) -> None:
-        code = callback.data.split(":")[-1]
-
+    @router.callback_query(F.data.startswith("schedule:"))
+    async def toggle_schedule(callback: CallbackQuery) -> None:
+        _, raw_user_id, code = callback.data.split(":", 2)
+        user_id = int(raw_user_id)
         if code not in SCHEDULES:
-            await callback.answer(
-                "Неизвестный график",
-                show_alert=True,
-            )
+            await callback.answer("Unknown schedule", show_alert=True)
             return
-
-        def change(settings: ProfileSettings) -> None:
-            if code in settings.preferred_schedules:
-                settings.preferred_schedules.remove(code)
-            else:
-                settings.preferred_schedules.append(code)
-
-        settings = await profile_service.mutate_settings(
-            callback.from_user.id,
-            change,
-        )
-
-        await update_message(
+        settings = await owned_settings(user_id, callback.from_user.id)
+        if code in settings.preferred_schedules:
+            settings.preferred_schedules.remove(code)
+        else:
+            settings.preferred_schedules.append(code)
+        await profile_service.update_settings(settings)
+        keyboard = create_options_keyboard(SCHEDULES, settings.preferred_schedules, "schedule", user_id)
+        await edit_message(
             callback,
-            "🕒 <b>Выбери предпочтительный график</b>\n\n"
-            "Если ничего не выбрано, подходят вакансии с любым графиком.",
-            create_options_keyboard(
-                SCHEDULES,
-                settings.preferred_schedules,
-                "schedule",
-            ),
+            "🕒 <b>Выбери предпочтительный график</b>\n\nЕсли ничего не выбрано, подходят вакансии с любым графиком.",
+            keyboard,
         )
-
         await callback.answer("График сохранён")
 
-    @router.callback_query(F.data == "settings:city")
-    async def edit_city(
-        callback: CallbackQuery,
-        state: FSMContext,
-    ) -> None:
+    @router.callback_query(F.data.startswith("settings:city:"))
+    async def edit_city(callback: CallbackQuery, state: FSMContext) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        await owned_settings(user_id, callback.from_user.id)
         await state.set_state(SettingsStates.waiting_for_city)
-
-        cancel_keyboard = InlineKeyboardMarkup(
+        await state.update_data(user_id=user_id)
+        keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
-                [
-                    InlineKeyboardButton(
-                        text="❌ Отменить ввод",
-                        callback_data="settings:city:cancel",
-                    )
-                ]
+                [InlineKeyboardButton(text="❌ Отменить ввод", callback_data=f"settings:city:cancel:{user_id}")]
             ]
         )
-
         if isinstance(callback.message, Message):
-            await callback.message.answer(
-                "🏙 Напиши название города:",
-                reply_markup=cancel_keyboard,
-            )
-
+            await callback.message.answer("🏙 Напиши название города:", reply_markup=keyboard)
         await callback.answer()
 
-    @router.callback_query(F.data == "settings:city:cancel")
-    async def cancel_city_input_callback(
-        callback: CallbackQuery,
-        state: FSMContext,
-    ) -> None:
+    @router.callback_query(F.data.startswith("settings:city:cancel:"))
+    async def cancel_city_callback(callback: CallbackQuery, state: FSMContext) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
         await state.clear()
-
-        settings = await get_user_settings(callback.from_user.id)
-
+        settings = await owned_settings(user_id, callback.from_user.id)
         if isinstance(callback.message, Message):
             await callback.message.edit_text(
-                "❌ Ввод города отменён.\n\n"
-                + format_settings(settings),
+                "❌ Ввод города отменён.\n\n" + format_settings(settings),
                 reply_markup=create_settings_keyboard(settings),
                 parse_mode="HTML",
             )
-
         await callback.answer("Ввод отменён")
 
-    @router.message(
-        SettingsStates.waiting_for_city,
-        Command("cancel"),
-    )
-    async def cancel_city_input_message(
-        message: Message,
-        state: FSMContext,
-    ) -> None:
+    @router.message(SettingsStates.waiting_for_city, Command("cancel"))
+    async def cancel_city_message(message: Message, state: FSMContext) -> None:
+        data = await state.get_data()
+        user_id = data.get("user_id")
         await state.clear()
-
-        settings = await get_user_settings(message.from_user.id)
-
+        settings = await owned_settings(user_id, message.from_user.id)
         await message.answer(
-            "❌ Ввод города отменён.\n\n"
-            + format_settings(settings),
+            "❌ Ввод города отменён.\n\n" + format_settings(settings),
             reply_markup=create_settings_keyboard(settings),
             parse_mode="HTML",
         )
 
     @router.message(SettingsStates.waiting_for_city)
-    async def save_city(
-        message: Message,
-        state: FSMContext,
-    ) -> None:
+    async def save_city(message: Message, state: FSMContext) -> None:
         city = (message.text or "").strip()
-
         if not city:
-            await message.answer(
-                "Название города не должно быть пустым."
-            )
+            await message.answer("City name cannot be empty.")
             return
-
-        settings = await profile_service.mutate_settings(
-            message.from_user.id,
-            lambda current: setattr(current, "city", city),
-        )
-
+        data = await state.get_data()
+        settings = await owned_settings(data["user_id"], message.from_user.id)
+        settings.city = city
+        await profile_service.update_settings(settings)
         await state.clear()
-
         await message.answer(
             format_settings(settings),
             reply_markup=create_settings_keyboard(settings),
             parse_mode="HTML",
         )
 
-    @router.callback_query(F.data == "settings:relocation")
-    async def toggle_relocation(
-        callback: CallbackQuery,
-    ) -> None:
-        settings = await profile_service.mutate_settings(
-            callback.from_user.id,
-            lambda current: setattr(
-                current,
-                "willing_to_relocate",
-                not current.willing_to_relocate,
-            ),
-        )
-
-        await update_message(
-            callback,
-            format_settings(settings),
-            create_settings_keyboard(settings),
-        )
-
+    @router.callback_query(F.data.startswith("settings:relocation:"))
+    async def toggle_relocation(callback: CallbackQuery) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        settings = await owned_settings(user_id, callback.from_user.id)
+        settings.willing_to_relocate = not settings.willing_to_relocate
+        await profile_service.update_settings(settings)
+        await edit_message(callback, format_settings(settings), create_settings_keyboard(settings))
         await callback.answer("Настройки переезда сохранены")
 
-    @router.callback_query(F.data == "settings:auto_apply")
-    async def toggle_auto_apply(
-        callback: CallbackQuery,
-    ) -> None:
+    @router.callback_query(F.data.startswith("settings:auto_apply:"))
+    async def toggle_auto_apply(callback: CallbackQuery) -> None:
+        user_id = int(callback.data.rsplit(":", 1)[1])
+        settings = await owned_settings(user_id, callback.from_user.id)
         try:
-            settings = await profile_service.mutate_settings(
-                callback.from_user.id,
-                lambda current: setattr(
-                    current,
-                    "auto_apply_enabled",
-                    not current.auto_apply_enabled,
-                ),
-            )
-        except ValueError as error:
-            await callback.answer(
-                str(error),
-                show_alert=True,
-            )
+            settings.auto_apply_enabled = not settings.auto_apply_enabled
+            await profile_service.update_settings(settings)
+        except ValidationError:
+            await callback.answer("Select a specialization and city first.", show_alert=True)
             return
-
-        await update_message(
-            callback,
-            format_settings(settings),
-            create_settings_keyboard(settings),
-        )
-
+        await edit_message(callback, format_settings(settings), create_settings_keyboard(settings))
         await callback.answer("Настройки автооткликов сохранены")
 
     return router
