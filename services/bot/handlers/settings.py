@@ -211,7 +211,7 @@ def setup_settings_handler(profile_service: ProfileService) -> Router:
                 settings.auto_apply_enabled = False
             settings.specializations = remaining
         else:
-            settings.specializations.append(specialization)
+            settings.specializations = settings.specializations + [specialization]
 
         settings = await profile_service.update_profile(settings)
         keyboard = create_options_keyboard(
@@ -262,7 +262,7 @@ def setup_settings_handler(profile_service: ProfileService) -> Router:
                 item for item in settings.preferred_schedules if item != schedule
             ]
         else:
-            settings.preferred_schedules.append(schedule)
+            settings.preferred_schedules = settings.preferred_schedules + [schedule]
 
         settings = await profile_service.update_profile(settings)
         keyboard = create_options_keyboard(
