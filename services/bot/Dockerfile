@@ -5,13 +5,19 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+
 ENV PYTHONDONTWRITEBYTECODE=1
+
 COPY services/bot/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt \
+    && rm /tmp/requirements.txt
+
 COPY packages/runtime/ packages/runtime/
 COPY packages/applications/ packages/applications/
 COPY packages/platforms/ packages/platforms/
+COPY packages/contracts/ packages/contracts/
 COPY services/bot/ services/bot/
 
 USER 65532:65532
+
 CMD ["python", "-m", "services.bot"]
