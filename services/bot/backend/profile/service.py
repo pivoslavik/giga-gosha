@@ -20,10 +20,9 @@ class ProfileService:
         return ProfileSettings(**data)
 
     async def update_profile(self, profile: ProfileSettings) -> ProfileSettings:
-        validated = ProfileSettings.model_validate(profile.model_dump())
-        revision = await self.repository.update_profile(validated)
-        validated.settings_revision = revision
-        return validated
+        revision = await self.repository.update_profile(profile)
+        profile.settings_revision = revision
+        return profile
 
     async def get_ml_payload(self, user_id: int) -> dict:
         profile = await self.get_profile(user_id)
