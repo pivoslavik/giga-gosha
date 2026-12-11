@@ -194,7 +194,8 @@ def setup_resumes_handler(
             return
         except ResumeParseFailed:
             await message.answer(
-                "Не удалось разобрать это резюме. Проверьте PDF и отправьте другой файл."
+                "Не удалось разобрать это резюме. "
+                "Проверьте PDF и отправьте другой файл."
             )
             return
         except ResumeServiceUnavailable:
