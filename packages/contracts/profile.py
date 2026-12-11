@@ -1,53 +1,50 @@
-"""
-Общие контракты профиля Giga Gosha.
+from enum import StrEnum
 
-Используются сервисами bot, ML и parser.
-"""
+
+class Specialization(StrEnum):
+    DEVELOPMENT = "development"
+    TESTING = "testing"
+    ANALYTICS = "analytics"
+    DESIGN = "design"
+    MANAGEMENT = "management"
+    INFORMATION_SECURITY = "information_security"
+    TOP_MANAGEMENT = "top_management"
+    ML = "ml"
+    SUPPORT = "support"
+    MARKETING = "marketing"
+    ADMINISTRATION = "administration"
+    CONTENT = "content"
+    SALES = "sales"
+    HR = "hr"
+
+
+class Schedule(StrEnum):
+    FULL_DAY = "fullDay"
+    SHIFT = "shift"
+    FLEXIBLE = "flexible"
+    FLY_IN_FLY_OUT = "flyInFlyOut"
+
 
 SPECIALIZATIONS = {
-    "backend": "Backend-разработка",
-    "frontend": "Frontend-разработка",
-    "fullstack": "Fullstack-разработка",
-    "qa": "Тестирование (QA)",
-    "devops": "DevOps",
-    "data_science": "Data Science",
-    "data_analytics": "Аналитика данных",
-    "mobile": "Мобильная разработка",
-    "design": "Дизайн",
+    Specialization.DEVELOPMENT: "Разработка",
+    Specialization.TESTING: "Тестирование",
+    Specialization.ANALYTICS: "Аналитика",
+    Specialization.DESIGN: "Дизайн",
+    Specialization.MANAGEMENT: "Менеджмент",
+    Specialization.INFORMATION_SECURITY: "Информационная безопасность",
+    Specialization.TOP_MANAGEMENT: "Топ-менеджмент",
+    Specialization.ML: "ML",
+    Specialization.SUPPORT: "Поддержка",
+    Specialization.MARKETING: "Маркетинг",
+    Specialization.ADMINISTRATION: "Администрирование",
+    Specialization.CONTENT: "Контент",
+    Specialization.SALES: "Продажи",
+    Specialization.HR: "HR",
 }
 
 SCHEDULES = {
-    "fullDay": "Полный день",
-    "shift": "Сменный график",
-    "flexible": "Гибкий график",
-    "flyInFlyOut": "Вахтовый метод",
+    Schedule.FULL_DAY: "Полный день",
+    Schedule.SHIFT: "Сменный график",
+    Schedule.FLEXIBLE: "Гибкий график",
+    Schedule.FLY_IN_FLY_OUT: "Вахта",
 }
-
-
-def is_valid_specialization(code: str) -> bool:
-    return code in SPECIALIZATIONS
-
-
-def is_valid_schedule(code: str) -> bool:
-    return code in SCHEDULES
-
-
-def validate_specializations(codes: list[str]) -> None:
-    if not codes:
-        raise ValueError("Выберите хотя бы одно направление")
-
-    unknown = set(codes) - SPECIALIZATIONS.keys()
-
-    if unknown:
-        raise ValueError(
-            f"Неизвестные направления: {', '.join(sorted(unknown))}"
-        )
-
-
-def validate_schedules(codes: list[str]) -> None:
-    unknown = set(codes) - SCHEDULES.keys()
-
-    if unknown:
-        raise ValueError(
-            f"Неизвестные графики: {', '.join(sorted(unknown))}"
-        )
