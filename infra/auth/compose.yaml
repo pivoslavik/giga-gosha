@@ -14,6 +14,7 @@ services:
       - ../migrations/000003_create_applications.up.sql:/docker-entrypoint-initdb.d/000003.sql:ro
       - ../migrations/000004_application_actions.up.sql:/docker-entrypoint-initdb.d/000004.sql:ro
       - ../migrations/000005_application_notifications.up.sql:/docker-entrypoint-initdb.d/000005.sql:ro
+      - ../migrations/000006_create_user_settings.up.sql:/docker-entrypoint-initdb.d/000006.sql:ro
     mem_limit: 384m
     healthcheck:
       test: [CMD-SHELL, pg_isready -U auth -d auth]
