@@ -1,33 +1,34 @@
-from dataclasses import dataclass, field
+from pydantic import BaseModel, ConfigDict, Field
+
+from packages.contracts.profile import Schedule, Specialization
 
 
-@dataclass
-class ProfileSettings:
-    user_id: str
+class ProfileSettings(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
+    user_id: int
     telegram_user_id: int
-
-    specializations: list[str] = field(default_factory=list)
+    specializations: list[Specialization] = Field(default_factory=list)
     city: str = ""
     willing_to_relocate: bool = False
-    preferred_schedules: list[str] = field(default_factory=list)
+    preferred_schedules: list[Schedule] = Field(default_factory=list)
     auto_apply_enabled: bool = False
-
     settings_revision: int = 1
 
     def validate_for_search(self) -> None:
         if not self.specializations:
-            raise ValueError("Выберите хотя бы одно направление")
-
+            raise ValueError("Select at least one specialization")
         if not self.city.strip():
-            raise ValueError("Укажите город")
+            raise ValueError("Specify a city")
 
     def to_ml_payload(self) -> dict:
-        """Формирует настройки в формате контракта Issue #7."""
         return {
-            "userId": self.user_id,
-            "specializations": self.specializations,
+            "userId": str(self.user_id),
+            "specializations": [item.value for item in self.specializations],
             "city": self.city,
             "willingToRelocate": self.willing_to_relocate,
-            "preferredSchedules": self.preferred_schedules,
+            "preferredSchedules": [
+                item.value for item in self.preferred_schedules
+            ],
             "autoApplyEnabled": self.auto_apply_enabled,
         }
