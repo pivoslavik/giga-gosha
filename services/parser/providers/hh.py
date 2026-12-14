@@ -62,11 +62,7 @@ class HHProvider:
 
             for item in items:
                 vacancy_id = str(item.get("id", ""))
-                if (
-                    not vacancy_id
-                    or vacancy_id in known_ids
-                    or vacancy_id in seen_ids
-                ):
+                if not vacancy_id or vacancy_id in known_ids or vacancy_id in seen_ids:
                     continue
                 seen_ids.add(vacancy_id)
                 try:

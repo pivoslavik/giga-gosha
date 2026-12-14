@@ -20,9 +20,7 @@ SPECIALIZATION_QUERIES = {
     "testing": ("тестировщик", "QA engineer"),
     "analytics": ("системный аналитик", "аналитик данных"),
     "ml": ("ML engineer", "инженер машинного обучения"),
-    "information_security": (
-        "специалист по информационной безопасности",
-    ),
+    "information_security": ("специалист по информационной безопасности",),
     "support": ("специалист технической поддержки",),
     "design": ("UX/UI дизайнер",),
     "administration": ("системный администратор",),
@@ -37,15 +35,13 @@ SPECIALIZATION_QUERIES = {
 
 async def search_queries(pool: Pool, fallback: list[str]) -> list[str]:
     async with pool.acquire() as connection:
-        rows = await connection.fetch(
-            """
+        rows = await connection.fetch("""
             SELECT DISTINCT specs.value AS specialization
             FROM user_settings
             CROSS JOIN LATERAL unnest(specializations) AS specs(value)
             WHERE cardinality(specializations) > 0
             ORDER BY specs.value
-            """
-        )
+            """)
     if not rows:
         return list(dict.fromkeys(query.strip() for query in fallback if query.strip()))
     queries = [

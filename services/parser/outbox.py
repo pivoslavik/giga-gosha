@@ -49,9 +49,11 @@ async def publish_once(
             await producer.send_and_wait(
                 config.kafka_matching_topic,
                 key=str(event_id).encode(),
-                value=row["payload"].encode()
-                if isinstance(row["payload"], str)
-                else row["payload"],
+                value=(
+                    row["payload"].encode()
+                    if isinstance(row["payload"], str)
+                    else row["payload"]
+                ),
                 headers=[
                     ("event_id", str(event_id).encode()),
                     ("schema_version", b"1"),

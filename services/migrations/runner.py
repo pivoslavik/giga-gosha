@@ -56,16 +56,14 @@ def discover_migrations(directory: Path) -> list[Migration]:
 
 
 async def migrate_up(connection: asyncpg.Connection, directory: Path) -> list[str]:
-    await connection.execute(
-        """
+    await connection.execute("""
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             checksum TEXT NOT NULL,
             applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         )
-        """
-    )
+        """)
     applied = await connection.fetch(
         "SELECT version, checksum FROM schema_migrations ORDER BY version"
     )

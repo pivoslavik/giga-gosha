@@ -43,9 +43,7 @@ class HabrProvider:
             async with self.session.get(
                 f"{self.base_url}/vacancies",
                 params=params,
-                headers={
-                    "User-Agent": "GigaGosha/1.0 (educational vacancy parser)"
-                },
+                headers={"User-Agent": "GigaGosha/1.0 (educational vacancy parser)"},
             ) as response:
                 response.raise_for_status()
                 html = await response.text()
@@ -161,16 +159,16 @@ class HabrProvider:
         )
         if isinstance(skills, str):
             skills = [
-                item.strip()
-                for item in re.split(r"[,;]", skills)
-                if item.strip()
+                item.strip() for item in re.split(r"[,;]", skills) if item.strip()
             ]
         if not isinstance(skills, list):
             skills = vacancy.skills
         skills = [
-            str(item.get("name") or item.get("value") or "")
-            if isinstance(item, dict)
-            else str(item)
+            (
+                str(item.get("name") or item.get("value") or "")
+                if isinstance(item, dict)
+                else str(item)
+            )
             for item in skills
         ]
         skills = [item for item in skills if item]
@@ -202,9 +200,7 @@ class HabrProvider:
                 "company": str(company)[:512] if company else None,
                 "location": location,
                 "remote": (
-                    vacancy.remote
-                    if structured_remote is None
-                    else structured_remote
+                    vacancy.remote if structured_remote is None else structured_remote
                 ),
                 "employment": self._structured_value(employment),
                 "experience": self._structured_value(experience),
@@ -234,8 +230,7 @@ class HabrProvider:
                 if isinstance(kind, str):
                     kind = [kind]
                 if any(
-                    str(value).rstrip("/").rsplit("/", 1)[-1].lower()
-                    == "jobposting"
+                    str(value).rstrip("/").rsplit("/", 1)[-1].lower() == "jobposting"
                     for value in kind
                 ):
                     return candidate
