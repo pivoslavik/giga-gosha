@@ -17,6 +17,8 @@ x-app: &app
       condition: service_healthy
     kafka:
       condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
   healthcheck:
     test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8080/health"]
     interval: 15s
@@ -24,6 +26,22 @@ x-app: &app
     retries: 3
 
 services:
+  migrate:
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST}
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
+      POSTGRES_COMMAND_TIMEOUT: ${POSTGRES_COMMAND_TIMEOUT:-30}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    build:
+      context: .
+      dockerfile: services/migrations/Dockerfile
+    restart: "no"
+
   bot:
     <<: *app
     environment:
@@ -39,6 +57,12 @@ services:
 
   parser:
     <<: *app
+    environment:
+      <<: *app-environment
+      PARSER_SEARCH_QUERIES: '${PARSER_SEARCH_QUERIES:-["разработчик","тестировщик"]}'
+      PARSER_KAFKA_BROKERS: ${KAFKA_BROKERS}
+      PARSER_KAFKA_MATCHING_TOPIC: ${KAFKA_MATCHING_TOPIC}
+      PARSER_FETCH_DETAILS: ${PARSER_FETCH_DETAILS:-true}
     build:
       context: .
       dockerfile: services/parser/Dockerfile

@@ -5,8 +5,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1
-COPY packages/runtime/ packages/runtime/
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+COPY services/parser/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY packages/ packages/
 COPY services/parser/ services/parser/
 
 USER 65532:65532
