@@ -11,12 +11,14 @@ x-app: &app
     POSTGRES_POOL_MAX_SIZE: ${POSTGRES_POOL_MAX_SIZE}
     POSTGRES_COMMAND_TIMEOUT: ${POSTGRES_COMMAND_TIMEOUT}
     KAFKA_BROKERS: ${KAFKA_BROKERS}
-    KAFKA_MATCHING_TOPIC: ${KAFKA_MATCHING_TOPIC}
+    KAFKA_VACANCIES_TOPIC: ${KAFKA_VACANCIES_TOPIC}
   depends_on:
     postgres:
       condition: service_healthy
     kafka:
       condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
   healthcheck:
     test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8080/health"]
     interval: 15s
@@ -24,6 +26,22 @@ x-app: &app
     retries: 3
 
 services:
+  migrate:
+    environment:
+      POSTGRES_HOST: ${POSTGRES_HOST}
+      POSTGRES_PORT: ${POSTGRES_PORT}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
+      POSTGRES_COMMAND_TIMEOUT: ${POSTGRES_COMMAND_TIMEOUT:-30}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    build:
+      context: .
+      dockerfile: services/migrations/Dockerfile
+    restart: "no"
+
   bot:
     <<: *app
     environment:
@@ -39,6 +57,30 @@ services:
 
   parser:
     <<: *app
+    environment:
+      <<: *app-environment
+      PARSER_HEALTH_PORT: ${PARSER_HEALTH_PORT}
+      PARSER_INTERVAL_SECONDS: ${PARSER_INTERVAL_SECONDS}
+      PARSER_INITIAL_LOOKBACK_DAYS: ${PARSER_INITIAL_LOOKBACK_DAYS}
+      PARSER_REQUEST_TIMEOUT_SECONDS: ${PARSER_REQUEST_TIMEOUT_SECONDS}
+      PARSER_MAX_PAGES: ${PARSER_MAX_PAGES}
+      PARSER_PAGE_SIZE: ${PARSER_PAGE_SIZE}
+      PARSER_MAX_CONCURRENT_REQUESTS: ${PARSER_MAX_CONCURRENT_REQUESTS}
+      PARSER_HTTP_USER_AGENT: ${PARSER_HTTP_USER_AGENT}
+      PARSER_HH_BASE_URL: ${PARSER_HH_BASE_URL}
+      PARSER_HH_SEARCH_URL: ${PARSER_HH_SEARCH_URL}
+      PARSER_HH_PROFESSIONAL_ROLE_IDS: ${PARSER_HH_PROFESSIONAL_ROLE_IDS}
+      PARSER_HABR_API_URL: ${PARSER_HABR_API_URL}
+      PARSER_HABR_BASE_URL: ${PARSER_HABR_BASE_URL}
+      PARSER_EVENT_TYPE: ${PARSER_EVENT_TYPE}
+      PARSER_PUBLISH_IDLE_SECONDS: ${PARSER_PUBLISH_IDLE_SECONDS}
+      PARSER_PUBLISH_BATCH_SIZE: ${PARSER_PUBLISH_BATCH_SIZE}
+      PARSER_PUBLISH_RETRY_INTERVAL_SECONDS: ${PARSER_PUBLISH_RETRY_INTERVAL_SECONDS}
+      PARSER_PUBLISH_ERROR_RETRY_SECONDS: ${PARSER_PUBLISH_ERROR_RETRY_SECONDS}
+      PARSER_PUBLISH_LEASE_SECONDS: ${PARSER_PUBLISH_LEASE_SECONDS}
+      KAFKA_VACANCIES_TOPIC: ${KAFKA_VACANCIES_TOPIC}
+      KAFKA_VACANCIES_PARTITIONS: ${KAFKA_VACANCIES_PARTITIONS}
+      KAFKA_VACANCIES_REPLICATION_FACTOR: ${KAFKA_VACANCIES_REPLICATION_FACTOR}
     build:
       context: .
       dockerfile: services/parser/Dockerfile

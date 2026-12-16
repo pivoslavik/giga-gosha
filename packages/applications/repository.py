@@ -57,7 +57,7 @@ class ApplicationsRepository:
                         application_id, user_id, source, vacancy_id, resume_id,
                         score, cover_letter, questions, answers, vacancy_revision
                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10)
-                    ON CONFLICT (user_id, source, vacancy_id) DO NOTHING
+                    ON CONFLICT (user_id, vacancy_id) DO NOTHING
                     RETURNING application_id, status""",
                     uuid4(),
                     user_id,
@@ -74,9 +74,8 @@ class ApplicationsRepository:
                 if row is None:
                     row = await conn.fetchrow(
                         """SELECT application_id, status FROM applications
-                        WHERE user_id = $1 AND source = $2 AND vacancy_id = $3""",
+                        WHERE user_id = $1 AND vacancy_id = $2""",
                         user_id,
-                        candidate.source.value,
                         candidate.vacancy_id,
                     )
                 if row is None:

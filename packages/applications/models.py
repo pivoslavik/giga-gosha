@@ -8,10 +8,17 @@ from pydantic import (
     ConfigDict,
     Field,
     FiniteFloat,
+    field_validator,
     model_validator,
+    ValidationInfo,
 )
 
 from packages.platforms import PlatformSource
+
+VACANCY_URL_PATTERN = (
+    r"^https://(hh\.ru/vacancy/[0-9]+|"
+    r"career\.habr\.com/vacancies/[0-9]+(?:-[^/?#]+)?)$"
+)
 
 
 class ApplicationStatus(StrEnum):
@@ -48,6 +55,24 @@ class ApplicationCandidate(Model):
     source: PlatformSource
     vacancy_id: str = Field(min_length=1)
     resume_id: str = Field(min_length=1)
+
+    @field_validator("vacancy_id")
+    @classmethod
+    def normalize_vacancy_id(cls, value: str, info: ValidationInfo) -> str:
+        source = info.data.get("source")
+        if source is None:
+            return value
+        prefix = f"{source.value}:"
+        if value.startswith(prefix):
+            external_id = value[len(prefix) :]
+        elif ":" in value:
+            raise ValueError("vacancy_id prefix must match source")
+        else:
+            external_id = value
+        if not external_id or not external_id.isascii() or not external_id.isdecimal():
+            raise ValueError("vacancy_id must contain a numeric platform ID")
+        return prefix + external_id
+
     vacancy_revision: int | None = Field(default=None, gt=0)
     score: FiniteFloat | None = None
     cover_letter: str | None = None
@@ -85,9 +110,7 @@ class UserQuestion(Model):
 
 class ApplicationAction(Model):
     reason: str = Field(min_length=1)
-    vacancy_url: str = Field(
-        pattern=r"^https://(hh\.ru/vacancy|career\.habr\.com/vacancies)/[0-9]+$"
-    )
+    vacancy_url: str = Field(pattern=VACANCY_URL_PATTERN)
     cover_letter: str | None = Field(default=None, min_length=1)
     instructions: str = Field(min_length=1)
     questions: list[UserQuestion] = Field(default_factory=list)
