@@ -2,15 +2,16 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Protocol
 
+from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy
 
 
-class VacancyProvider(Protocol):
-    async def search(
+class VacancyParser(Protocol):
+    source: PlatformSource
+
+    def iter_vacancies(
         self,
-        query: str,
         published_from: datetime,
-        per_page: int,
+        page_size: int,
         max_pages: int,
-        known_ids: set[str] | None = None,
     ) -> AsyncIterator[Vacancy]: ...

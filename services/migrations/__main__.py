@@ -11,7 +11,9 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 async def main(down: str | None = None) -> None:
     config = DatabaseConfig()
-    directory = Path(__file__).resolve().parents[2] / "infra" / "migrations"
+    directory = (
+        Path(__file__).resolve().parents[2] / "infra" / "postgres" / "migrations"
+    )
     applied = await run_migrations(config.dsn, directory, down=down)
     if applied:
         logging.info("Applied %s migration(s): %s", len(applied), ", ".join(applied))

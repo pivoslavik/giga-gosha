@@ -1,52 +1,41 @@
+from __future__ import annotations
+
 import asyncio
 import logging
+from typing import Any
 
-from aiohttp import ClientSession, ClientTimeout, web
-from aiokafka import AIOKafkaProducer
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from aiokafka.errors import TopicAlreadyExistsError
-from asyncpg import Pool
+from aiohttp import ClientSession, ClientTimeout
 from pydantic import ValidationError
 
 from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
+from packages.runtime.health import health_server
 from .config import ParserConfig
-from .outbox import publisher_loop
+from .infrastructure.kafka import KafkaPublisher
+from .infrastructure.postgres import ParserRepository
+from .registry import ParserRegistry
 from .scheduler import scheduler_loop
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 
-async def ensure_topic(config: ParserConfig) -> None:
-    admin = AIOKafkaAdminClient(bootstrap_servers=config.kafka_brokers.split(","))
-    try:
-        await admin.start()
-        try:
-            await admin.create_topics(
-                [
-                    NewTopic(
-                        name=config.kafka_matching_topic,
-                        num_partitions=config.kafka_partitions,
-                        replication_factor=config.kafka_replication_factor,
-                    )
-                ]
-            )
-        except TopicAlreadyExistsError:
-            pass
-    finally:
-        await admin.close()
+async def main() -> None:
+    from aiokafka import AIOKafkaProducer
 
-
-async def create_application() -> web.Application:
     config = ParserConfig()
-    pool: Pool | None = None
-    session: ClientSession | None = None
-    producer: AIOKafkaProducer | None = None
+    pool = await add_new_connection(DatabaseConfig())
+    session = ClientSession(timeout=ClientTimeout(total=config.request_timeout_seconds))
+    producer: Any = None
     producer_started = False
+    server = health_server("parser", ("", config.health_port))
+    health_task: asyncio.Task | None = None
+    runtime_tasks: list[asyncio.Task] = []
+
     try:
-        pool = await add_new_connection(DatabaseConfig())
-        session = ClientSession(timeout=ClientTimeout(total=config.request_timeout))
-        await ensure_topic(config)
+        await KafkaPublisher.ensure_topic(config)
         producer = AIOKafkaProducer(
             bootstrap_servers=config.kafka_brokers.split(","),
             enable_idempotence=True,
@@ -55,52 +44,37 @@ async def create_application() -> web.Application:
         await producer.start()
         producer_started = True
 
-        async def health(_request: web.Request) -> web.Response:
-            async with pool.acquire() as connection:
-                await connection.execute("SELECT 1")
-            return web.json_response({"service": "parser", "status": "ok"})
+        repository = ParserRepository(pool)
+        registry = ParserRegistry.create(session, config)
+        publisher = KafkaPublisher(repository, producer, config)
 
-        async def startup(app: web.Application) -> None:
-            app["parser_tasks"] = [
-                asyncio.create_task(
-                    scheduler_loop(pool, session, config), name="parser-scheduler"
-                ),
-                asyncio.create_task(
-                    publisher_loop(pool, producer, config), name="parser-outbox"
-                ),
-            ]
-
-        async def cleanup(app: web.Application) -> None:
-            for task in app.get("parser_tasks", []):
-                task.cancel()
-            await asyncio.gather(*app.get("parser_tasks", []), return_exceptions=True)
+        health_task = asyncio.create_task(
+            asyncio.to_thread(server.serve_forever), name="parser-health"
+        )
+        runtime_tasks = [
+            asyncio.create_task(
+                scheduler_loop(repository, registry, config), name="parser-scheduler"
+            ),
+            asyncio.create_task(publisher.run_forever(), name="parser-kafka-publisher"),
+        ]
+        await asyncio.gather(*runtime_tasks)
+    finally:
+        for task in runtime_tasks:
+            task.cancel()
+        if runtime_tasks:
+            await asyncio.gather(*runtime_tasks, return_exceptions=True)
+        if health_task is not None:
+            await asyncio.to_thread(server.shutdown)
+            await health_task
+        server.server_close()
+        if producer is not None and producer_started:
             await producer.stop()
-            await session.close()
-            await pool.close()
-
-        app = web.Application()
-        app.router.add_get("/health", health)
-        app.on_startup.append(startup)
-        app.on_cleanup.append(cleanup)
-        return app
-    except BaseException:
-        if producer and producer_started:
-            await producer.stop()
-        if session and not session.closed:
-            await session.close()
-        if pool:
-            await pool.close()
-        raise
+        await session.close()
+        await pool.close()
 
 
 if __name__ == "__main__":
     try:
-        web.run_app(
-            create_application(),
-            host="0.0.0.0",
-            port=ParserConfig().health_port,
-            access_log=None,
-            print=None,
-        )
+        asyncio.run(main())
     except ValidationError as error:
         raise SystemExit("Invalid parser configuration") from error

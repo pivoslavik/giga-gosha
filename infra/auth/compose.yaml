@@ -8,13 +8,14 @@ services:
       POSTGRES_PASSWORD: ${AUTH_POSTGRES_PASSWORD:?Run python infra/auth/setup.py}
     volumes:
       - database:/var/lib/postgresql/data
-      - ../migrations/000000_create_users.up.sql:/docker-entrypoint-initdb.d/000000.sql:ro
-      - ../migrations/000001_create_external_sessions.up.sql:/docker-entrypoint-initdb.d/000001.sql:ro
-      - ../migrations/000002_create_browser_jobs.up.sql:/docker-entrypoint-initdb.d/000002.sql:ro
-      - ../migrations/000003_create_applications.up.sql:/docker-entrypoint-initdb.d/000003.sql:ro
-      - ../migrations/000004_application_actions.up.sql:/docker-entrypoint-initdb.d/000004.sql:ro
-      - ../migrations/000005_application_notifications.up.sql:/docker-entrypoint-initdb.d/000005.sql:ro
-      - ../migrations/000006_create_user_settings.up.sql:/docker-entrypoint-initdb.d/000006.sql:ro
+      - ../postgres/migrations/000000_create_users.up.sql:/docker-entrypoint-initdb.d/000000.sql:ro
+      - ../postgres/migrations/000001_create_external_sessions.up.sql:/docker-entrypoint-initdb.d/000001.sql:ro
+      - ../postgres/migrations/000002_create_browser_jobs.up.sql:/docker-entrypoint-initdb.d/000002.sql:ro
+      - ../postgres/migrations/000003_create_applications.up.sql:/docker-entrypoint-initdb.d/000003.sql:ro
+      - ../postgres/migrations/000004_application_actions.up.sql:/docker-entrypoint-initdb.d/000004.sql:ro
+      - ../postgres/migrations/000005_application_notifications.up.sql:/docker-entrypoint-initdb.d/000005.sql:ro
+      - ../postgres/migrations/000006_create_user_settings.up.sql:/docker-entrypoint-initdb.d/000006.sql:ro
+      - ../postgres/migrations/000007_create_parser_tables.up.sql:/docker-entrypoint-initdb.d/000007.sql:ro
     mem_limit: 384m
     healthcheck:
       test: [CMD-SHELL, pg_isready -U auth -d auth]

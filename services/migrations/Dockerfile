@@ -6,6 +6,6 @@ COPY services/migrations/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 COPY packages/ packages/
 COPY services/migrations/ services/migrations/
-COPY infra/migrations/ infra/migrations/
+COPY infra/postgres/migrations/ infra/postgres/migrations/
 USER 65532:65532
 CMD ["python", "-m", "services.migrations"]

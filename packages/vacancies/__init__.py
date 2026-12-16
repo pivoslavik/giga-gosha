@@ -1,3 +1,3 @@
-from .models import MatchingVacancyEvent, Vacancy
+from .models import MatchingVacancyEvent, Vacancy, VacancyUpsertedEvent
 
-__all__ = ["MatchingVacancyEvent", "Vacancy"]
+__all__ = ["MatchingVacancyEvent", "Vacancy", "VacancyUpsertedEvent"]

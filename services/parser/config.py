@@ -3,24 +3,62 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class ParserConfig(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="PARSER_", extra="ignore")
+    """Explicit runtime configuration for the parser service.
 
-    health_port: int = Field(default=8080, ge=1, le=65535)
-    search_queries: list[str] = Field(
-        default_factory=lambda: ["разработчик", "тестировщик"]
+    Values intentionally have no in-code defaults: the deployment environment
+    must state which sources, filters and delivery settings it wants to use.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env", extra="ignore", populate_by_name=True
     )
-    hh_api_url: str = "https://api.hh.ru"
-    habr_url: str = "https://career.habr.com"
-    hh_user_agent: str = "GigaGosha/1.0 (vacancy parser; educational project)"
-    request_timeout: float = Field(default=20, gt=0, le=120)
-    per_page: int = Field(default=50, ge=1, le=100)
-    max_pages: int = Field(default=20, ge=1, le=40)
-    interval_minutes: int = Field(default=10, ge=1, le=60)
-    fetch_details: bool = True
-    timezone: str = "Europe/Moscow"
-    working_hour_start: int = Field(default=9, ge=0, le=23)
-    working_hour_end: int = Field(default=19, ge=1, le=23)
-    kafka_brokers: str = "kafka:9092"
-    kafka_matching_topic: str = "matching.jobs.v1"
-    kafka_partitions: int = Field(default=1, ge=1)
-    kafka_replication_factor: int = Field(default=1, ge=1)
+
+    health_port: int = Field(validation_alias="PARSER_HEALTH_PORT", ge=1, le=65535)
+    interval_seconds: int = Field(validation_alias="PARSER_INTERVAL_SECONDS", ge=10)
+    initial_lookback_days: int = Field(
+        validation_alias="PARSER_INITIAL_LOOKBACK_DAYS", ge=1, le=90
+    )
+    request_timeout_seconds: float = Field(
+        validation_alias="PARSER_REQUEST_TIMEOUT_SECONDS", gt=0, le=120
+    )
+    max_pages: int = Field(validation_alias="PARSER_MAX_PAGES", ge=1, le=100)
+    page_size: int = Field(validation_alias="PARSER_PAGE_SIZE", ge=1, le=100)
+    max_concurrent_requests: int = Field(
+        validation_alias="PARSER_MAX_CONCURRENT_REQUESTS", ge=1, le=32
+    )
+    http_user_agent: str = Field(
+        validation_alias="PARSER_HTTP_USER_AGENT", min_length=8
+    )
+
+    hh_base_url: str = Field(validation_alias="PARSER_HH_BASE_URL")
+    hh_search_url: str = Field(validation_alias="PARSER_HH_SEARCH_URL")
+    hh_professional_role_ids: list[int] = Field(
+        validation_alias="PARSER_HH_PROFESSIONAL_ROLE_IDS", min_length=1
+    )
+
+    habr_api_url: str = Field(validation_alias="PARSER_HABR_API_URL")
+    habr_base_url: str = Field(validation_alias="PARSER_HABR_BASE_URL")
+
+    event_type: str = Field(validation_alias="PARSER_EVENT_TYPE")
+    kafka_brokers: str = Field(validation_alias="KAFKA_BROKERS")
+    kafka_topic: str = Field(validation_alias="KAFKA_VACANCIES_TOPIC")
+    kafka_partitions: int = Field(validation_alias="KAFKA_VACANCIES_PARTITIONS", ge=1)
+    kafka_replication_factor: int = Field(
+        validation_alias="KAFKA_VACANCIES_REPLICATION_FACTOR", ge=1
+    )
+
+    publish_idle_seconds: int = Field(
+        validation_alias="PARSER_PUBLISH_IDLE_SECONDS", ge=1
+    )
+    publish_batch_size: int = Field(
+        validation_alias="PARSER_PUBLISH_BATCH_SIZE", ge=1, le=500
+    )
+    publish_retry_interval_seconds: int = Field(
+        validation_alias="PARSER_PUBLISH_RETRY_INTERVAL_SECONDS", ge=60
+    )
+    publish_error_retry_seconds: int = Field(
+        validation_alias="PARSER_PUBLISH_ERROR_RETRY_SECONDS", ge=1
+    )
+    publish_lease_seconds: int = Field(
+        validation_alias="PARSER_PUBLISH_LEASE_SECONDS", ge=10
+    )
