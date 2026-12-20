@@ -9,11 +9,15 @@ from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
 from services.bot.backend.profile.repository import ProfileRepository
 from services.bot.backend.profile.service import ProfileService
+from services.bot.backend.resumes.repository import ResumeRepository
+from services.bot.backend.resumes.service import ResumeService
 from services.bot.features.external_sessions.client import IntegrationClient
 from services.bot.features.external_sessions.notifications import Notifications
 from services.bot.features.notifications.repository import NotificationsRepository
 from services.bot.features.notifications.service import consume, deliver, supervise
+from services.bot.features.resumes.client import ResumeParsingClient
 from services.bot.handlers.external_sessions import router
+from services.bot.handlers.resumes import setup_resumes_handler
 from services.bot.handlers.settings import setup_settings_handler
 from services.bot.handlers.start import setup_start_handler
 
@@ -37,6 +41,7 @@ async def run(config) -> None:
 
         pool = await add_new_connection(DatabaseConfig())
         profile_service = ProfileService(ProfileRepository(pool))
+        resume_repository = ResumeRepository(pool)
         dispatcher.include_router(setup_start_handler(profile_service))
         dispatcher.include_router(setup_settings_handler(profile_service))
         dispatcher.include_router(router)
@@ -46,6 +51,11 @@ async def run(config) -> None:
                 session,
                 config.integration_url,
                 config.integration_token.get_secret_value(),
+            )
+            resume_parser = ResumeParsingClient(session, config.ml_url)
+            resume_service = ResumeService(resume_repository, resume_parser)
+            dispatcher.include_router(
+                setup_resumes_handler(profile_service, resume_service)
             )
             tasks.append(asyncio.create_task(Notifications(bot, client).run()))
 
@@ -75,6 +85,8 @@ async def run(config) -> None:
             await dispatcher.start_polling(
                 bot,
                 integration_client=client,
+                resume_service=resume_service,
+                profile_service=profile_service,
                 close_bot_session=False,
             )
     finally:

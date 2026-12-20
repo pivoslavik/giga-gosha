@@ -7,6 +7,7 @@ class BotConfig(BaseSettings):
     token: SecretStr = SecretStr("")
     integration_url: str = "http://integration:8080"
     integration_token: SecretStr = SecretStr("")
+    ml_url: str = "http://ml:8080"
     health_port: int = 8080
     kafka_notifications_enabled: bool = False
     notifications_group: str = "bot.application-notifications.v1"
