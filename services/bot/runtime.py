@@ -40,7 +40,7 @@ async def run(config) -> None:
 
     try:
         await runner.setup()
-        await web.TCPSite(app, "0.0.0.0", config.health_port).start()
+        await web.TCPSite(runner, "0.0.0.0", config.health_port).start()
 
         pool = await add_new_connection(DatabaseConfig())
         profile_service = ProfileService(ProfileRepository(pool))
