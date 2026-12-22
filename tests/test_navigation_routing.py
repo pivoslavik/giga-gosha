@@ -75,7 +75,7 @@ def test_dispatcher_routes_notifications_button_before_city_input():
         dispatcher = create_dispatcher_and_routes(calls)
         bot = Bot(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
         try:
-            state = await dispatcher.fsm.get_context(
+            state = dispatcher.fsm.get_context(
                 bot=bot,
                 chat_id=TELEGRAM_ID,
                 user_id=TELEGRAM_ID,
@@ -96,7 +96,7 @@ def test_dispatcher_routes_resumes_button_before_notification_time_input():
         dispatcher = create_dispatcher_and_routes(calls)
         bot = Bot(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
         try:
-            state = await dispatcher.fsm.get_context(
+            state = dispatcher.fsm.get_context(
                 bot=bot,
                 chat_id=TELEGRAM_ID,
                 user_id=TELEGRAM_ID,
