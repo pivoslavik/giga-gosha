@@ -72,10 +72,12 @@ class NavigationStateMiddleware(BaseMiddleware):
                     user_id=user.id,
                 )
                 await state.clear()
+                data["raw_state"] = None
             else:
                 state = data.get("state")
                 if state is not None:
                     await state.clear()
+                    data["raw_state"] = None
 
         return await handler(event, data)
 
