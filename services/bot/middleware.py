@@ -6,22 +6,41 @@ class NavigationStateMiddleware(BaseMiddleware):
 
     MESSAGE_TEXTS = {
         "Мои резюме",
+        "Автоотклики",
         "Уведомления",
         "Подключить аккаунт",
     }
     CALLBACK_PREFIXES = (
         "settings:",
         "resumes:",
+        "auto_applications:",
         "notification_settings:",
         "external_session:",
         "browser_job:",
     )
-    COMMANDS = {"/start", "/settings", "/notifications", "/resumes", "/menu"}
+    COMMANDS = {
+        "/start",
+        "/settings",
+        "/notifications",
+        "/resumes",
+        "/auto_applications",
+        "/menu",
+    }
 
     async def __call__(self, handler, event, data):
-        message = event if hasattr(event, "text") else getattr(event, "message", None)
+        callback_query = getattr(event, "callback_query", None)
+        if callback_query is not None:
+            message = callback_query.message
+            callback_data = callback_query.data
+        else:
+            message = (
+                event
+                if hasattr(event, "text")
+                else getattr(event, "message", None)
+            )
+            callback_data = getattr(event, "data", None)
+
         text = getattr(message, "text", None)
-        callback_data = getattr(event, "data", None)
         command = None
         if isinstance(text, str) and text:
             command = text.split(maxsplit=1)[0].split("@", 1)[0]
