@@ -30,8 +30,8 @@ async def run(config) -> None:
         storage=MemoryStorage(),
         events_isolation=SimpleEventIsolation(),
     )
-    dispatcher.message.middleware(NavigationStateMiddleware())
-    dispatcher.callback_query.middleware(NavigationStateMiddleware())
+    dispatcher.message.outer_middleware(NavigationStateMiddleware())
+    dispatcher.callback_query.outer_middleware(NavigationStateMiddleware())
 
     tasks = []
     pool = None

@@ -31,7 +31,7 @@ def create_dispatcher_and_routes(calls: list[str]):
         storage=MemoryStorage(),
         events_isolation=SimpleEventIsolation(),
     )
-    dispatcher.message.middleware(NavigationStateMiddleware())
+    dispatcher.message.outer_middleware(NavigationStateMiddleware())
 
     # Match the runtime ordering: free-text settings handlers are registered
     # before the menu/navigation handlers.
