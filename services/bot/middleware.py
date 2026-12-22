@@ -34,9 +34,7 @@ class NavigationStateMiddleware(BaseMiddleware):
             callback_data = callback_query.data
         else:
             message = (
-                event
-                if hasattr(event, "text")
-                else getattr(event, "message", None)
+                event if hasattr(event, "text") else getattr(event, "message", None)
             )
             callback_data = getattr(event, "data", None)
 
