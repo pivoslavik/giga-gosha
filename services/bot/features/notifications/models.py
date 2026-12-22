@@ -52,9 +52,7 @@ class NotificationPayload(BaseModel):
             and not (self.text and self.text.strip())
             and self.data is None
         ):
-            raise ValueError(
-                "application_action_required needs text or action data"
-            )
+            raise ValueError("application_action_required needs text or action data")
         return self
 
 
