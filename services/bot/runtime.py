@@ -17,9 +17,11 @@ from services.bot.features.notifications.repository import NotificationsReposito
 from services.bot.features.notifications.service import consume, deliver, supervise
 from services.bot.features.resumes.client import ResumeParsingClient
 from services.bot.handlers.external_sessions import router
+from services.bot.handlers.notifications import setup_notifications_handler
 from services.bot.handlers.resumes import setup_resumes_handler
 from services.bot.handlers.settings import setup_settings_handler
 from services.bot.handlers.start import setup_start_handler
+from services.bot.middleware import NavigationStateMiddleware
 
 
 async def run(config) -> None:
@@ -28,6 +30,9 @@ async def run(config) -> None:
         storage=MemoryStorage(),
         events_isolation=SimpleEventIsolation(),
     )
+    dispatcher.message.middleware(NavigationStateMiddleware())
+    dispatcher.callback_query.middleware(NavigationStateMiddleware())
+
     tasks = []
     pool = None
     app = web.Application()
@@ -45,8 +50,12 @@ async def run(config) -> None:
         pool = await add_new_connection(DatabaseConfig())
         profile_service = ProfileService(ProfileRepository(pool))
         resume_repository = ResumeRepository(pool)
+        notifications_repository = NotificationsRepository(pool)
         dispatcher.include_router(setup_start_handler(profile_service))
         dispatcher.include_router(setup_settings_handler(profile_service))
+        dispatcher.include_router(
+            setup_notifications_handler(profile_service, notifications_repository)
+        )
         dispatcher.include_router(router)
 
         async with ClientSession() as session:
@@ -63,24 +72,24 @@ async def run(config) -> None:
             tasks.append(asyncio.create_task(Notifications(bot, client).run()))
 
             if config.kafka_notifications_enabled:
-                repository = NotificationsRepository(pool)
                 tasks.extend(
                     [
                         asyncio.create_task(
                             supervise(
                                 lambda: consume(
-                                    repository,
+                                    notifications_repository,
                                     os.environ.get("KAFKA_BROKERS", "kafka:9092"),
                                     os.environ.get(
                                         "KAFKA_NOTIFICATIONS_TOPIC",
                                         "notifications.requested",
                                     ),
                                     config.notifications_group,
+                                    config.notifications_dlq_topic,
                                 )
                             )
                         ),
                         asyncio.create_task(
-                            supervise(lambda: deliver(repository, bot))
+                            supervise(lambda: deliver(notifications_repository, bot))
                         ),
                     ]
                 )
