@@ -17,6 +17,7 @@ services:
       - ../migrations/000006_create_user_settings.up.sql:/docker-entrypoint-initdb.d/000006.sql:ro
       - ../migrations/000007_create_resumes.up.sql:/docker-entrypoint-initdb.d/000007.sql:ro
       - ../migrations/000008_resume_history.up.sql:/docker-entrypoint-initdb.d/000008.sql:ro
+      - ../migrations/000009_create_notifications.up.sql:/docker-entrypoint-initdb.d/000009.sql:ro
     mem_limit: 384m
     healthcheck:
       test: [CMD-SHELL, pg_isready -U auth -d auth]
@@ -112,6 +113,7 @@ services:
       BOT_INTEGRATION_URL: http://integration:8080
       BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}
       BOT_ML_URL: ${BOT_ML_URL:-http://ml:8080}
+      BOT_NOTIFICATIONS_DLQ_TOPIC: ${KAFKA_NOTIFICATIONS_DLQ_TOPIC:-notifications.invalid.v1}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: '5432'
       POSTGRES_USER: auth

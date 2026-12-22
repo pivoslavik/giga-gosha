@@ -1,59 +1,158 @@
 import json
+from datetime import time
 from uuid import uuid4
+
+from services.bot.features.notifications.models import (
+    NotificationEvent,
+    NotificationKind,
+)
+
+
+class InvalidNotification(ValueError):
+    """A permanent contract or ownership error; send the event to the DLQ."""
 
 
 class NotificationsRepository:
     def __init__(self, pool):
         self.pool = pool
 
-    async def accept(self, event):
+    async def accept(self, event: NotificationEvent, raw_event: dict) -> None:
+        user_id = int(event.payload.user_id)
         async with self.pool.acquire() as conn:
-            # Resolving the recipient here also rejects unknown application owners.
             async with conn.transaction():
-                application = await conn.fetchrow(
-                    "SELECT user_id,status FROM applications WHERE application_id=$1",
-                    event.payload.application_id,
+                user = await conn.fetchval(
+                    "SELECT id FROM users WHERE id = $1",
+                    user_id,
                 )
+                if user is None:
+                    raise InvalidNotification("Notification recipient does not exist")
+
                 if (
-                    application is None
-                    or str(application["user_id"]) != event.payload.user_id
+                    event.payload.kind == NotificationKind.APPLICATION_ACTION_REQUIRED
+                    and event.payload.application_id is not None
                 ):
-                    raise ValueError("Notification application owner does not match")
-                if application["status"] != "awaiting_user":
-                    return
+                    application = await conn.fetchrow(
+                        """
+                        SELECT user_id, status
+                        FROM applications
+                        WHERE application_id = $1
+                        """,
+                        event.payload.application_id,
+                    )
+                    if application is None or application["user_id"] != user_id:
+                        raise InvalidNotification(
+                            "Notification application owner does not match"
+                        )
+                    if application["status"] != "awaiting_user":
+                        return
+
                 await conn.execute(
-                    """INSERT INTO application_notifications(event_id,user_id,data)
-                    VALUES($1,$2,$3::jsonb) ON CONFLICT(event_id) DO NOTHING""",
+                    """
+                    INSERT INTO notifications (
+                        event_id, user_id, kind, application_id, data
+                    )
+                    VALUES ($1, $2, $3::notification_kind, $4, $5::jsonb)
+                    ON CONFLICT (event_id) DO NOTHING
+                    """,
                     event.event_id,
-                    application["user_id"],
-                    event.model_dump_json(by_alias=True),
+                    user_id,
+                    event.payload.kind.value,
+                    event.payload.application_id,
+                    json.dumps(raw_event),
                 )
 
-    async def claim(self):
+    async def get_settings(self, user_id: int):
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT window_start, window_end
+                FROM notification_settings
+                WHERE user_id = $1
+                """,
+                user_id,
+            )
+        if row is None:
+            return time(9, 0), time(19, 0)
+        return row["window_start"], row["window_end"]
+
+    async def update_settings(self, user_id: int, window_start, window_end) -> None:
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                """
+                INSERT INTO notification_settings (user_id, window_start, window_end)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (user_id) DO UPDATE
+                SET window_start = EXCLUDED.window_start,
+                    window_end = EXCLUDED.window_end
+                """,
+                user_id,
+                window_start,
+                window_end,
+            )
+
+    async def pending_candidates(self, limit: int = 100):
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT
+                    n.*,
+                    u.telegram_id,
+                    s.window_start,
+                    s.window_end,
+                    a.status AS application_status
+                FROM notifications AS n
+                JOIN users AS u ON u.id = n.user_id
+                LEFT JOIN notification_settings AS s ON s.user_id = n.user_id
+                LEFT JOIN applications AS a ON a.application_id = n.application_id
+                WHERE n.sent_at IS NULL
+                  AND n.retry_at <= clock_timestamp()
+                  AND (n.lease_until IS NULL OR n.lease_until <= clock_timestamp())
+                ORDER BY n.created_at
+                LIMIT $1
+                """,
+                limit,
+            )
+        candidates = []
+        for row in rows:
+            candidate = dict(row)
+            candidate["data"] = json.loads(row["data"])
+            candidates.append(candidate)
+        return candidates
+
+    async def claim(self, event_id):
         token = uuid4()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                row = await conn.fetchrow("""SELECT n.*,u.telegram_id
-                    FROM application_notifications n
-                    JOIN users u ON u.id=n.user_id
-                    JOIN applications a ON a.application_id=(n.data #>> '{payload,applicationId}')::uuid
-                    LEFT JOIN notification_settings s ON s.user_id=n.user_id
-                    WHERE a.status='awaiting_user' AND n.sent_at IS NULL AND n.retry_at<=clock_timestamp()
-                    AND (n.lease_until IS NULL OR n.lease_until<=clock_timestamp())
-                    AND CASE
-                        WHEN COALESCE(s.window_start,'09:00'::time) <= COALESCE(s.window_end,'19:00'::time)
-                        THEN (clock_timestamp() AT TIME ZONE 'Europe/Moscow')::time >= COALESCE(s.window_start,'09:00'::time)
-                         AND (clock_timestamp() AT TIME ZONE 'Europe/Moscow')::time < COALESCE(s.window_end,'19:00'::time)
-                        ELSE (clock_timestamp() AT TIME ZONE 'Europe/Moscow')::time >= s.window_start
-                          OR (clock_timestamp() AT TIME ZONE 'Europe/Moscow')::time < s.window_end
-                    END
-                    ORDER BY n.created_at LIMIT 1 FOR UPDATE OF n SKIP LOCKED""")
+                row = await conn.fetchrow(
+                    """
+                    SELECT
+                        n.*,
+                        u.telegram_id,
+                        s.window_start,
+                        s.window_end,
+                        a.status AS application_status
+                    FROM notifications AS n
+                    JOIN users AS u ON u.id = n.user_id
+                    LEFT JOIN notification_settings AS s ON s.user_id = n.user_id
+                    LEFT JOIN applications AS a ON a.application_id = n.application_id
+                    WHERE n.event_id = $1
+                      AND n.sent_at IS NULL
+                      AND n.retry_at <= clock_timestamp()
+                      AND (n.lease_until IS NULL OR n.lease_until <= clock_timestamp())
+                    FOR UPDATE OF n SKIP LOCKED
+                    """,
+                    event_id,
+                )
                 if row is None:
                     return None
                 await conn.execute(
-                    """UPDATE application_notifications SET claim_token=$2,
-                    lease_until=clock_timestamp()+INTERVAL '30 seconds' WHERE event_id=$1""",
-                    row["event_id"],
+                    """
+                    UPDATE notifications
+                    SET claim_token = $2,
+                        lease_until = clock_timestamp() + INTERVAL '30 seconds'
+                    WHERE event_id = $1
+                    """,
+                    event_id,
                     token,
                 )
         result = dict(row)
@@ -61,25 +160,48 @@ class NotificationsRepository:
         result["data"] = json.loads(row["data"])
         return result
 
-    async def delivered(self, row, last):
+    async def release(self, row) -> None:
         async with self.pool.acquire() as conn:
-            return await conn.fetchval(
-                """UPDATE application_notifications
-                SET next_part=next_part+1, sent_at=CASE WHEN $3 THEN clock_timestamp() ELSE NULL END,
-                    lease_until=NULL,claim_token=NULL
-                WHERE event_id=$1 AND claim_token=$2 AND lease_until>clock_timestamp()
-                RETURNING event_id""",
+            await conn.execute(
+                """
+                UPDATE notifications
+                SET lease_until = NULL, claim_token = NULL
+                WHERE event_id = $1 AND claim_token = $2
+                """,
+                row["event_id"],
+                row["claim_token"],
+            )
+
+    async def delivered(self, row, last: bool) -> bool:
+        async with self.pool.acquire() as conn:
+            result = await conn.fetchval(
+                """
+                UPDATE notifications
+                SET next_part = next_part + 1,
+                    sent_at = CASE WHEN $3 THEN clock_timestamp() ELSE NULL END,
+                    lease_until = NULL,
+                    claim_token = NULL
+                WHERE event_id = $1
+                  AND claim_token = $2
+                  AND lease_until > clock_timestamp()
+                RETURNING event_id
+                """,
                 row["event_id"],
                 row["claim_token"],
                 last,
             )
+        return result is not None
 
-    async def retry(self, row, delay=30):
+    async def retry(self, row, delay: float = 30) -> None:
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """UPDATE application_notifications
-                SET retry_at=clock_timestamp()+$3 * INTERVAL '1 second',lease_until=NULL,claim_token=NULL
-                WHERE event_id=$1 AND claim_token=$2""",
+                """
+                UPDATE notifications
+                SET retry_at = clock_timestamp() + $3 * INTERVAL '1 second',
+                    lease_until = NULL,
+                    claim_token = NULL
+                WHERE event_id = $1 AND claim_token = $2
+                """,
                 row["event_id"],
                 row["claim_token"],
                 float(delay),
