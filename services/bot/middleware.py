@@ -58,9 +58,14 @@ class NavigationStateMiddleware(BaseMiddleware):
             )
         )
 
-        if is_navigation and message is not None and user is not None:
+        if is_navigation:
             bot = data.get("bot") or getattr(event, "bot", None)
-            if self.fsm is not None and bot is not None:
+            if (
+                self.fsm is not None
+                and bot is not None
+                and message is not None
+                and user is not None
+            ):
                 state = self.fsm.get_context(
                     bot=bot,
                     chat_id=message.chat.id,
@@ -73,3 +78,12 @@ class NavigationStateMiddleware(BaseMiddleware):
                     await state.clear()
 
         return await handler(event, data)
+
+
+def install_navigation_state_middleware(router, fsm) -> None:
+    """Attach middleware to every router observer before its state filters run."""
+    middleware = NavigationStateMiddleware(fsm)
+    router.message.outer_middleware(middleware)
+    router.callback_query.outer_middleware(middleware)
+    for child_router in router.sub_routers:
+        install_navigation_state_middleware(child_router, fsm)
