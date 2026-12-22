@@ -20,6 +20,7 @@ class ResumeRepository:
                 FROM resume_to_user
                 JOIN resume USING (resume_id)
                 WHERE resume_to_user.user_id = $1
+                  AND resume_to_user.is_active
                 ORDER BY resume_to_user.source
                 """,
                 user_id,
@@ -42,12 +43,12 @@ class ResumeRepository:
                     """,
                     lock_key,
                 )
-                previous_resume_id = await connection.fetchval(
+                await connection.execute(
                     """
-                    SELECT resume_id
-                    FROM resume_to_user
+                    UPDATE resume_to_user
+                    SET is_active = FALSE
                     WHERE user_id = $1 AND source = $2::platform_source
-                    FOR UPDATE
+                      AND is_active
                     """,
                     user_id,
                     source.value,
@@ -69,17 +70,31 @@ class ResumeRepository:
                 )
                 await connection.execute(
                     """
-                    INSERT INTO resume_to_user (resume_id, user_id, source)
-                    VALUES ($1, $2, $3::platform_source)
-                    ON CONFLICT (user_id, source)
-                    DO UPDATE SET resume_id = EXCLUDED.resume_id
+                    INSERT INTO resume_to_user (resume_id, user_id, source, is_active)
+                    VALUES ($1, $2, $3::platform_source, TRUE)
                     """,
                     parsed.resume_id,
                     user_id,
                     source.value,
                 )
-                if previous_resume_id is not None:
-                    await connection.execute(
-                        "DELETE FROM resume WHERE resume_id = $1",
-                        previous_resume_id,
-                    )
+                # Keep old resume records and their owner links while queued or
+                # unfinished applications can still need the parsed text.
+                await connection.execute(
+                    """
+                    DELETE FROM resume_to_user AS link
+                    WHERE link.user_id = $1
+                      AND link.source = $2::platform_source
+                      AND NOT link.is_active
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM applications AS application
+                          WHERE application.resume_id = link.resume_id
+                            AND application.status IN (
+                                'ready', 'queued', 'sending',
+                                'awaiting_user', 'unknown'
+                            )
+                      )
+                    """,
+                    user_id,
+                    source.value,
+                )

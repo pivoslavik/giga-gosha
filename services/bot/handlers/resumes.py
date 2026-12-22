@@ -1,5 +1,6 @@
 from html import escape
 from io import BytesIO
+from uuid import uuid4
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
@@ -38,6 +39,20 @@ class LimitedBytesIO(BytesIO):
         if self.tell() + len(data) > MAX_RESUME_SIZE:
             raise InvalidResume("Resume file exceeds the 10 MB limit")
         return super().write(data)
+
+
+def upload_session_matches(
+    expected_state: str | None,
+    expected_data: dict,
+    current_state: str | None,
+    current_data: dict,
+) -> bool:
+    if expected_state != ResumeUploadStates.waiting_for_pdf.state:
+        return False
+    if current_state != expected_state:
+        return False
+    keys = ("user_id", "source", "title", "upload_token")
+    return all(expected_data.get(key) == current_data.get(key) for key in keys)
 
 
 def cancel_keyboard() -> InlineKeyboardMarkup:
@@ -91,7 +106,11 @@ def setup_resumes_handler(
 
     @router.message(F.text == "Мои резюме")
     @router.message(Command("resumes"))
-    async def open_resumes(message: Message) -> None:
+    async def open_resumes(
+        message: Message,
+        state: FSMContext,
+    ) -> None:
+        await state.clear()
         await show_resumes(message)
 
     @router.callback_query(F.data.startswith("resumes:upload:"))
@@ -116,7 +135,11 @@ def setup_resumes_handler(
             await callback.answer("Неизвестная площадка.", show_alert=True)
             return
         await state.clear()
-        await state.update_data(user_id=user_id, source=source.value)
+        await state.update_data(
+            user_id=user_id,
+            source=source.value,
+            upload_token=uuid4().hex,
+        )
         await state.set_state(ResumeUploadStates.waiting_for_title)
         await callback.message.answer(
             f"Напишите название резюме для площадки {PLATFORM_NAMES[source]} "
@@ -143,6 +166,24 @@ def setup_resumes_handler(
         message: Message,
         state: FSMContext,
     ) -> None:
+        expected_state = await state.get_state()
+        expected_data = await state.get_data()
+        if (
+            expected_state != ResumeUploadStates.waiting_for_pdf.state
+            or not all(
+                expected_data.get(key)
+                for key in ("user_id", "source", "title", "upload_token")
+            )
+        ):
+            await message.answer("Сессия загрузки устарела. Начните заново через «Мои резюме».")
+            return
+
+        # Freeze all upload settings before any network await.
+        upload_user_id = int(expected_data["user_id"])
+        upload_source = PlatformSource(expected_data["source"])
+        upload_title = expected_data["title"]
+        upload_token = expected_data["upload_token"]
+
         document = message.document
         filename = document.file_name or ""
         if not filename.lower().endswith(".pdf") or document.mime_type not in (
@@ -176,16 +217,24 @@ def setup_resumes_handler(
             )
             return
 
-        data = await state.get_data()
+        if not upload_session_matches(
+            expected_state,
+            expected_data,
+            await state.get_state(),
+            await state.get_data(),
+        ):
+            await message.answer(
+                "Загрузка была отменена или выбран другой слот. "
+                "Проверьте «Мои резюме» и начните нужную загрузку заново."
+            )
+            return
+
         try:
-            source = PlatformSource(data["source"])
-            summary = await resume_service.upload(
-                user_id=int(data["user_id"]),
-                source=source,
-                title=data["title"],
-                filename=filename,
-                content_type=document.mime_type,
-                content=content,
+            clean_title, parsed = await resume_service.parse(
+                upload_title,
+                filename,
+                document.mime_type,
+                content,
             )
         except InvalidResume:
             await message.answer(
@@ -205,6 +254,26 @@ def setup_resumes_handler(
             )
             return
 
+        # ML may take time. Re-check the same upload token immediately before
+        # committing so a cancelled or replaced FSM session cannot save the PDF.
+        if not upload_session_matches(
+            expected_state,
+            expected_data,
+            await state.get_state(),
+            await state.get_data(),
+        ):
+            await message.answer(
+                "Загрузка была отменена или выбран другой слот. "
+                "Резюме не сохранено."
+            )
+            return
+
+        summary = await resume_service.save_parsed(
+            upload_user_id,
+            upload_source,
+            clean_title,
+            parsed,
+        )
         await state.clear()
         await message.answer(
             f"Резюме «{summary.title}» для {PLATFORM_NAMES[summary.source]} сохранено."

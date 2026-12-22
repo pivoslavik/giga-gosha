@@ -3,7 +3,7 @@ import os
 
 from aiohttp import ClientSession, web
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
@@ -24,7 +24,10 @@ from services.bot.handlers.start import setup_start_handler
 
 async def run(config) -> None:
     bot = Bot(config.token.get_secret_value())
-    dispatcher = Dispatcher(storage=MemoryStorage())
+    dispatcher = Dispatcher(
+        storage=MemoryStorage(),
+        events_isolation=SimpleEventIsolation(),
+    )
     tasks = []
     pool = None
     app = web.Application()
@@ -37,7 +40,7 @@ async def run(config) -> None:
 
     try:
         await runner.setup()
-        await web.TCPSite(runner, "0.0.0.0", config.health_port).start()
+        await web.TCPSite(app, "0.0.0.0", config.health_port).start()
 
         pool = await add_new_connection(DatabaseConfig())
         profile_service = ProfileService(ProfileRepository(pool))
