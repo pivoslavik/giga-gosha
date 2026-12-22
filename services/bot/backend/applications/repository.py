@@ -53,8 +53,7 @@ class AutoApplicationsRepository:
         visible_rows = rows[:page_size]
         return AutoApplicationsPage(
             items=[
-                AutoApplicationSummary.model_validate(dict(row))
-                for row in visible_rows
+                AutoApplicationSummary.model_validate(dict(row)) for row in visible_rows
             ],
             has_more=len(rows) > page_size,
             offset=offset,
