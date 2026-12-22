@@ -68,6 +68,7 @@ async def run(config) -> None:
             dispatcher.include_router(
                 setup_resumes_handler(profile_service, resume_service)
             )
+            install_navigation_state_middleware(dispatcher, dispatcher.fsm)
             tasks.append(asyncio.create_task(Notifications(bot, client).run()))
 
             if config.kafka_notifications_enabled:
