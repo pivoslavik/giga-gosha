@@ -1,0 +1,75 @@
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, Message
+
+from services.bot.backend.applications.service import AutoApplicationsService
+from services.bot.features.applications.auto_applications import (
+    present_auto_applications,
+)
+
+PAGE_SIZE = 10
+
+
+def setup_auto_applications_handler(
+    service: AutoApplicationsService,
+) -> Router:
+    router = Router(name="auto_applications")
+
+    async def show(
+        message: Message,
+        *,
+        telegram_id: int | None = None,
+        offset: int = 0,
+        edit: bool = False,
+    ) -> None:
+        if message.chat.type != "private":
+            await message.answer("Откройте бота в личном чате.")
+            return
+
+        owner_telegram_id = telegram_id or message.from_user.id
+        page = await service.list_confirmed_auto(
+            owner_telegram_id,
+            offset=offset,
+            page_size=PAGE_SIZE,
+        )
+        text, keyboard = present_auto_applications(page)
+        if edit:
+            await message.edit_text(
+                text,
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+        else:
+            await message.answer(
+                text,
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+
+    @router.message(F.text == "Автоотклики")
+    @router.message(Command("auto_applications"))
+    async def open_auto_applications(message: Message) -> None:
+        await show(message)
+
+    @router.callback_query(F.data.startswith("auto_applications:page:"))
+    async def change_page(callback: CallbackQuery) -> None:
+        if not isinstance(callback.message, Message):
+            await callback.answer()
+            return
+        try:
+            offset = int(callback.data.rsplit(":", 1)[1])
+        except (ValueError, IndexError):
+            await callback.answer("Некорректная страница.", show_alert=True)
+            return
+        if offset < 0 or offset % PAGE_SIZE:
+            await callback.answer("Некорректная страница.", show_alert=True)
+            return
+        await show(
+            callback.message,
+            telegram_id=callback.from_user.id,
+            offset=offset,
+            edit=True,
+        )
+        await callback.answer()
+
+    return router

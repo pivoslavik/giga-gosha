@@ -7,6 +7,8 @@ from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
 from packages.runtime.db.config import DatabaseConfig
 from packages.runtime.db.db import add_new_connection
+from services.bot.backend.applications.repository import AutoApplicationsRepository
+from services.bot.backend.applications.service import AutoApplicationsService
 from services.bot.backend.profile.repository import ProfileRepository
 from services.bot.backend.profile.service import ProfileService
 from services.bot.backend.resumes.repository import ResumeRepository
@@ -16,12 +18,13 @@ from services.bot.features.external_sessions.notifications import Notifications
 from services.bot.features.notifications.repository import NotificationsRepository
 from services.bot.features.notifications.service import consume, deliver, supervise
 from services.bot.features.resumes.client import ResumeParsingClient
+from services.bot.handlers.auto_applications import setup_auto_applications_handler
 from services.bot.handlers.external_sessions import router
 from services.bot.handlers.notifications import setup_notifications_handler
 from services.bot.handlers.resumes import setup_resumes_handler
 from services.bot.handlers.settings import setup_settings_handler
 from services.bot.handlers.start import setup_start_handler
-from services.bot.middleware import NavigationStateMiddleware
+from services.bot.middleware import install_navigation_state_middleware
 
 
 async def run(config) -> None:
@@ -30,7 +33,6 @@ async def run(config) -> None:
         storage=MemoryStorage(),
         events_isolation=SimpleEventIsolation(),
     )
-    dispatcher.update.outer_middleware(NavigationStateMiddleware(dispatcher.fsm))
 
     tasks = []
     pool = None
@@ -50,10 +52,16 @@ async def run(config) -> None:
         profile_service = ProfileService(ProfileRepository(pool))
         resume_repository = ResumeRepository(pool)
         notifications_repository = NotificationsRepository(pool)
+        auto_applications_service = AutoApplicationsService(
+            AutoApplicationsRepository(pool)
+        )
         dispatcher.include_router(setup_start_handler(profile_service))
         dispatcher.include_router(setup_settings_handler(profile_service))
         dispatcher.include_router(
             setup_notifications_handler(profile_service, notifications_repository)
+        )
+        dispatcher.include_router(
+            setup_auto_applications_handler(auto_applications_service)
         )
         dispatcher.include_router(router)
 
