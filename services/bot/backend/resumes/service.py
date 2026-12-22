@@ -81,9 +81,7 @@ class ResumeService:
         content_type: str | None,
         content: bytes,
     ) -> ResumeSummary:
-        clean_title, parsed = await self.parse(
-            title, filename, content_type, content
-        )
+        clean_title, parsed = await self.parse(title, filename, content_type, content)
         return await self.save_parsed(user_id, source, clean_title, parsed)
 
 

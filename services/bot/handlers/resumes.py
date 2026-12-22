@@ -168,14 +168,13 @@ def setup_resumes_handler(
     ) -> None:
         expected_state = await state.get_state()
         expected_data = await state.get_data()
-        if (
-            expected_state != ResumeUploadStates.waiting_for_pdf.state
-            or not all(
-                expected_data.get(key)
-                for key in ("user_id", "source", "title", "upload_token")
-            )
+        if expected_state != ResumeUploadStates.waiting_for_pdf.state or not all(
+            expected_data.get(key)
+            for key in ("user_id", "source", "title", "upload_token")
         ):
-            await message.answer("Сессия загрузки устарела. Начните заново через «Мои резюме».")
+            await message.answer(
+                "Сессия загрузки устарела. Начните заново через «Мои резюме»."
+            )
             return
 
         # Freeze all upload settings before any network await.
@@ -263,8 +262,7 @@ def setup_resumes_handler(
             await state.get_data(),
         ):
             await message.answer(
-                "Загрузка была отменена или выбран другой слот. "
-                "Резюме не сохранено."
+                "Загрузка была отменена или выбран другой слот. " "Резюме не сохранено."
             )
             return
 
