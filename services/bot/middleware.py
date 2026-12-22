@@ -27,16 +27,23 @@ class NavigationStateMiddleware(BaseMiddleware):
         "/menu",
     }
 
+    def __init__(self, fsm=None) -> None:
+        self.fsm = fsm
+
     async def __call__(self, handler, event, data):
         callback_query = getattr(event, "callback_query", None)
         if callback_query is not None:
             message = callback_query.message
             callback_data = callback_query.data
-        else:
-            message = (
-                event if hasattr(event, "text") else getattr(event, "message", None)
-            )
+            user = callback_query.from_user
+        elif hasattr(event, "text"):
+            message = event
             callback_data = getattr(event, "data", None)
+            user = getattr(event, "from_user", None)
+        else:
+            message = getattr(event, "message", None)
+            callback_data = getattr(event, "data", None)
+            user = getattr(event, "from_user", None)
 
         text = getattr(message, "text", None)
         command = None
@@ -50,7 +57,19 @@ class NavigationStateMiddleware(BaseMiddleware):
                 and callback_data.startswith(self.CALLBACK_PREFIXES)
             )
         )
-        state = data.get("state")
-        if is_navigation and state is not None:
-            await state.clear()
+
+        if is_navigation and message is not None and user is not None:
+            bot = data.get("bot") or getattr(event, "bot", None)
+            if self.fsm is not None and bot is not None:
+                state = self.fsm.get_context(
+                    bot=bot,
+                    chat_id=message.chat.id,
+                    user_id=user.id,
+                )
+                await state.clear()
+            else:
+                state = data.get("state")
+                if state is not None:
+                    await state.clear()
+
         return await handler(event, data)
