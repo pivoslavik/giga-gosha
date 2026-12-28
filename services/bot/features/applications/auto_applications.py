@@ -7,6 +7,7 @@ from packages.platforms import PlatformSource
 from services.bot.backend.applications.models import AutoApplicationsPage
 
 MOSCOW = ZoneInfo("Europe/Moscow")
+MAX_DISPLAY_TITLE_LENGTH = 120
 PLATFORM_NAMES = {
     PlatformSource.HH: "hh.ru",
     PlatformSource.HABR: "Хабр Карьера",
@@ -25,7 +26,10 @@ def present_auto_applications(
     buttons = []
     for index, item in enumerate(page.items, start=page.offset + 1):
         sent_at = item.sent_at.astimezone(MOSCOW)
-        lines.append(f"{index}. <b>{escape(item.title)}</b>")
+        display_title = item.title
+        if len(display_title) > MAX_DISPLAY_TITLE_LENGTH:
+            display_title = display_title[: MAX_DISPLAY_TITLE_LENGTH - 1].rstrip() + "…"
+        lines.append(f"{index}. <b>{escape(display_title)}</b>")
         lines.append(f"Площадка: {PLATFORM_NAMES[item.source]}")
         lines.append(f"Подтверждено: {sent_at:%d.%m.%Y %H:%M} МСК")
         lines.append("")
