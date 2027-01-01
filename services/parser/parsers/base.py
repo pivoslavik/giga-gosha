@@ -4,7 +4,8 @@ import asyncio
 import json
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, aclosing
 from datetime import datetime, timezone
 from typing import Any
 
@@ -19,6 +20,10 @@ from services.parser.config import ParserConfig
 logger = logging.getLogger(__name__)
 Listing = dict[str, Any]
 SelectDetails = Callable[[list[Listing]], Awaitable[list[Listing]]]
+
+
+class SourceAccessError(RuntimeError):
+    """The source requested a human check. Do not complete this pass."""
 
 
 def parse_datetime(value: Any) -> datetime | None:
@@ -98,7 +103,7 @@ class VacancyParser(ABC):
         max_pages: int,
         *,
         select_details: SelectDetails | None = None,
-    ) -> AsyncIterator[Vacancy]:
+    ) -> AsyncGenerator[Vacancy, None]:
         seen: set[str] = set()
         attempted = succeeded = 0
         async for page in self._pages(published_from, page_size, max_pages):
@@ -117,31 +122,45 @@ class VacancyParser(ABC):
             if candidates and select_details:
                 candidates = await select_details(candidates)
             attempted += len(candidates)
-            results = await asyncio.gather(
-                *(self._fetch_details(item) for item in candidates),
-                return_exceptions=True,
-            )
-            for item, result in zip(candidates, results, strict=True):
-                if isinstance(result, asyncio.CancelledError):
-                    raise result
-                if isinstance(result, Exception):
-                    logger.warning(
-                        "Skipping %s:%s: %s",
-                        self.source.value,
-                        item["external_id"],
-                        result,
-                    )
-                    continue
-                if result.published_at is None:
-                    logger.warning("Missing publication date for %s", result.vacancy_id)
-                    continue
-                succeeded += 1
-                if result.published_at >= published_from:
-                    yield result
+            async with aclosing(self._iter_details(candidates)) as details:
+                async for result in details:
+                    if result is None:
+                        continue
+                    if result.published_at is None:
+                        logger.warning(
+                            "Missing publication date for %s", result.vacancy_id
+                        )
+                        continue
+                    succeeded += 1
+                    if result.published_at >= published_from:
+                        yield result
         if attempted and not succeeded:
             raise RuntimeError(
                 f"All {attempted} {self.source.value} vacancy cards failed"
             )
+
+    async def _load_detail(self, item: Listing) -> Vacancy | None:
+        try:
+            return await self._fetch_details(item)
+        except SourceAccessError:
+            raise
+        except Exception as error:
+            logger.warning(
+                "Skipping %s:%s: %s", self.source.value, item["external_id"], error
+            )
+            return None
+
+    async def _iter_details(
+        self, candidates: list[Listing]
+    ) -> AsyncGenerator[Vacancy | None, None]:
+        tasks = [asyncio.create_task(self._load_detail(item)) for item in candidates]
+        try:
+            for done in asyncio.as_completed(tasks):
+                yield await done
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     @abstractmethod
     def _pages(
@@ -151,24 +170,34 @@ class VacancyParser(ABC):
     @abstractmethod
     async def _fetch_details(self, item: Listing) -> Vacancy: ...
 
+    def _request_slot(self) -> AbstractAsyncContextManager:
+        return self._request_semaphore
+
     async def _get_html(
         self, url: str, *, params: list[tuple[str, str]] | None = None
     ) -> str:
-        async with self._request_semaphore:
+        async with self._request_slot():
             async with self.session.get(
                 url, params=params, headers={"User-Agent": self.config.http_user_agent}
             ) as response:
-                response.raise_for_status()
+                if "captcha" in response.url.path.casefold().split("/"):
+                    raise SourceAccessError(
+                        f"{self.source.value} redirected to CAPTCHA"
+                    )
                 html = await response.text()
-        lowered = html.casefold()
-        if (
-            "доступ ограничен" in lowered
-            or "проверка браузера" in lowered
-            or (
-                "captcha" in lowered
-                and "vacancy" not in lowered
-                and "jobposting" not in lowered
-            )
-        ):
-            raise RuntimeError(f"{self.source.value} returned an access-check page")
-        return html
+                lowered = html.casefold()
+                if (
+                    "доступ ограничен" in lowered
+                    or "проверка браузера" in lowered
+                    or "подтвердите, что вы не робот" in lowered
+                    or (
+                        "captcha" in lowered
+                        and "vacancy" not in lowered
+                        and "jobposting" not in lowered
+                    )
+                ):
+                    raise SourceAccessError(
+                        f"{self.source.value} returned an access-check page"
+                    )
+                response.raise_for_status()
+                return html

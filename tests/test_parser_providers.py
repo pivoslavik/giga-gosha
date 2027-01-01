@@ -1,6 +1,8 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock, call
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from bs4 import BeautifulSoup
@@ -10,6 +12,8 @@ import pytest
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy, VacancyUpsertedEvent
 from services.parser.config import ParserConfig
+from services.parser.parsers import hh
+from services.parser.parsers.base import SourceAccessError
 from services.parser.parsers.habr import HabrParser
 from services.parser.parsers.hh import HHParser
 from services.parser.infrastructure.kafka import KafkaPublisher
@@ -29,6 +33,8 @@ def make_config(**overrides):
         "http_user_agent": "GigaGoshaTests/1.0 (educational project)",
         "hh_base_url": "https://hh.ru",
         "hh_search_url": "https://hh.ru/search/vacancy",
+        "hh_request_interval_min_seconds": 0.001,
+        "hh_request_interval_max_seconds": 0.002,
         "hh_professional_role_ids": [156, 160],
         "habr_api_url": "https://career.habr.com/api/frontend/vacancies",
         "habr_base_url": "https://career.habr.com",
@@ -86,7 +92,9 @@ class FakeSession:
 
     def get(self, url, *, params=None, headers=None):
         self.calls.append({"url": url, "params": params, "headers": headers})
-        return self.handler(url, params or {}, headers or {}, self.tracker)
+        response = self.handler(url, params or {}, headers or {}, self.tracker)
+        response.url = urlsplit(url)
+        return response
 
 
 def hh_listing_page(ids=("12345", "67890")):
@@ -157,7 +165,62 @@ def test_hh_uses_html_role_filters_and_returns_prefixed_vacancies():
         "156",
         "160",
     ]
-    assert session.tracker["max_active"] >= 2
+    assert session.tracker["max_active"] == 1
+
+
+@pytest.mark.parametrize("low, high", [(2, 1), (0, 1), (1, float("inf"))])
+def test_hh_rejects_invalid_request_intervals(low, high):
+    with pytest.raises(ValidationError):
+        make_config(
+            hh_request_interval_min_seconds=low, hh_request_interval_max_seconds=high
+        )
+
+
+def test_hh_spaces_search_and_cards_without_holding_shared_slot(monkeypatch):
+    starts = []
+    now = 0.0
+    shared = asyncio.Semaphore(1)
+
+    def handler(url, params, headers, tracker):
+        nonlocal now
+        starts.append(now)
+        now += 0.25
+        html = hh_listing_page() if params else hh_detail_page(url.rsplit("/", 1)[-1])
+        return FakeResponse(text=html)
+
+    async def sleep(delay):
+        nonlocal now
+        assert not shared.locked()
+        now += delay
+
+    config = make_config(
+        hh_request_interval_min_seconds=1, hh_request_interval_max_seconds=2
+    )
+    parser = HHParser(FakeSession(handler), config, shared)
+    uniform = Mock(side_effect=[1.25, 1.75])
+    monkeypatch.setattr(hh, "monotonic", lambda: now)
+    monkeypatch.setattr(hh, "random", Mock(uniform=uniform))
+    monkeypatch.setattr(hh, "asyncio", Mock(sleep=sleep))
+
+    async def scan():
+        return [v async for v in parser.iter_vacancies(NOW - timedelta(days=7), 100, 1)]
+
+    assert len(asyncio.run(scan())) == 2
+    assert uniform.call_args_list == [call(1, 2), call(1, 2)]
+    assert starts == [0, 1.25, 3]
+
+
+def test_hh_stops_on_inline_captcha_even_with_vacancy_link():
+    def handler(url, params, headers, tracker):
+        return FakeResponse(
+            text='<a href="/vacancy/1">Подтвердите, что вы не робот</a>'
+        )
+
+    session = FakeSession(handler)
+    parser = HHParser(session, make_config())
+    with pytest.raises(SourceAccessError):
+        asyncio.run(anext(parser.iter_vacancies(NOW, 100, 1)))
+    assert len(session.calls) == 1
 
 
 def test_hh_rejects_unrecognized_search_html_instead_of_advancing_scan():
@@ -256,7 +319,7 @@ def test_habr_reads_frontend_api_and_loads_vacancy_cards_concurrently():
             )
         ]
 
-    vacancies = asyncio.run(collect())
+    vacancies = sorted(asyncio.run(collect()), key=lambda vacancy: vacancy.vacancy_id)
 
     assert [vacancy.vacancy_id for vacancy in vacancies] == [
         "habr:987654",

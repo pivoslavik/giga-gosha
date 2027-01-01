@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from typing import TYPE_CHECKING
 
 from .config import ParserConfig
-from .pipeline import run_pipeline
+from .parsers.base import SourceAccessError, VacancyParser
+from .pipeline import run_source
 from .registry import ParserRegistry
 
 if TYPE_CHECKING:
     from .infrastructure.postgres import ParserRepository
-
-logger = logging.getLogger(__name__)
 
 
 async def scheduler_loop(
@@ -19,16 +17,27 @@ async def scheduler_loop(
     registry: ParserRegistry,
     config: ParserConfig,
 ) -> None:
-    """Run a full collection pass immediately and then every configured interval."""
-    while True:
-        cycle_started = asyncio.get_running_loop().time()
-        try:
-            await run_pipeline(repository, registry, config)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Vacancy collection cycle failed")
+    """Keep the other sources on schedule during a long hh scan."""
+    async with asyncio.TaskGroup() as tasks:
+        for parser in registry.values():
+            tasks.create_task(
+                _source_loop(repository, parser, config),
+                name=f"parser-{parser.source.value}",
+            )
 
-        elapsed = asyncio.get_running_loop().time() - cycle_started
-        delay = max(0.0, config.interval_seconds - elapsed)
+
+async def _source_loop(
+    repository: "ParserRepository",
+    parser: VacancyParser,
+    config: ParserConfig,
+) -> None:
+    loop = asyncio.get_running_loop()
+    while True:
+        cycle_started = loop.time()
+        result = await run_source(repository, parser, config)
+        elapsed = loop.time() - cycle_started
+        # A long pass must not restart immediately after a CAPTCHA.
+        delay = config.interval_seconds
+        if not isinstance(result, SourceAccessError):
+            delay = max(0.0, delay - elapsed)
         await asyncio.sleep(delay)

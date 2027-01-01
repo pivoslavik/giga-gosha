@@ -1,6 +1,8 @@
 import asyncio
+import json
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -180,6 +182,103 @@ def test_outbox_keeps_each_revision_and_fences_old_publishers():
             )
             assert await pool.fetchval("SELECT is_shipped FROM vacancies")
             assert not (await claim())[1]
+
+    asyncio.run(check())
+
+
+def test_hh_captcha_keeps_committed_cards_and_resumes_without_duplicates():
+    from aiohttp import ClientSession, web
+    from aiohttp.test_utils import TestServer
+    from packages.platforms import PlatformSource
+    from services.parser.config import ParserConfig
+    from services.parser.infrastructure.postgres import ParserRepository
+    from services.parser.parsers.base import SourceAccessError
+    from services.parser.pipeline import run_pipeline
+    from services.parser.registry import ParserRegistry
+
+    async def check():
+        old = datetime.now(timezone.utc) - timedelta(hours=1)
+        requests = []
+        committed_before_captcha = []
+        routes = web.RouteTableDef()
+
+        @routes.get("/search/vacancy")
+        async def hh_search(request):
+            items = [
+                {"vacancyId": i, "name": "Dev", "publicationTime": old.isoformat()}
+                for i in (1, 2, 3)
+            ]
+            state = json.dumps({"vacancySearchResult": {"vacancies": items}})
+            return web.Response(
+                text=f'<template id="HH-Lux-InitialState">{state}</template>'
+            )
+
+        @routes.get("/vacancy/{key}")
+        async def hh_detail(request):
+            key = request.match_info["key"]
+            requests.append(key)
+            if key == "2" and requests.count("2") == 1:
+                # Check visibility from another request, before the page finishes.
+                committed_before_captcha.append(
+                    await pool.fetchval(
+                        "SELECT count(*) FROM vacancy_outbox WHERE vacancy_id='hh:1'"
+                    )
+                )
+                raise web.HTTPFound("/account/captcha?backurl=/vacancy/2")
+            return web.Response(text='<div data-qa="vacancy-description">Build</div>')
+
+        @routes.get("/account/captcha")
+        async def challenge(request):
+            return web.Response(text="<html>Return to vacancy</html>")
+
+        @routes.get("/list")
+        async def habr_search(request):
+            return web.json_response(
+                {
+                    "list": [{"id": 9, "title": "QA", "publishedAt": old.isoformat()}],
+                    "meta": {"totalPages": 1},
+                }
+            )
+
+        @routes.get("/vacancies/9")
+        async def habr_detail(request):
+            return web.Response(text='<div class="vacancy-description">Test</div>')
+
+        app = web.Application()
+        app.add_routes(routes)
+        async with database() as pool, TestServer(
+            app
+        ) as server, ClientSession() as session:
+            async with pool.acquire() as db:
+                await migrate_up(db, MIGRATIONS)
+            repo = ParserRepository(pool)
+            await repo.save_checkpoint(PlatformSource.HH, old)
+            base = str(server.make_url("/")).rstrip("/")
+            config = ParserConfig(
+                _env_file=".env.example",
+                PARSER_HH_BASE_URL=base,
+                PARSER_HH_SEARCH_URL=base + "/search/vacancy",
+                PARSER_HH_REQUEST_INTERVAL_MIN_SECONDS=0.001,
+                PARSER_HH_REQUEST_INTERVAL_MAX_SECONDS=0.002,
+                PARSER_HABR_BASE_URL=base,
+                PARSER_HABR_API_URL=base + "/list",
+            )
+            registry = ParserRegistry.create(session, config)
+            hh, habr = await run_pipeline(repo, registry, config)
+            assert isinstance(hh, SourceAccessError)
+            assert requests == ["1", "2"]
+            assert committed_before_captcha == [1]
+            assert await repo.get_checkpoint(PlatformSource.HH) == old
+            assert habr["changed"] == 1
+            assert await repo.get_checkpoint(PlatformSource.HABR) > old
+            assert await pool.fetchval("SELECT count(*) FROM vacancies") == 2
+
+            hh, habr = await run_pipeline(repo, registry, config)
+            assert requests == ["1", "2", "2", "3"]
+            assert hh["changed"] == 2 and habr["changed"] == 0
+            assert await repo.get_checkpoint(PlatformSource.HH) > old
+            assert await pool.fetchval("SELECT count(*) FROM vacancies") == 4
+            assert await pool.fetchval("SELECT count(*) FROM vacancy_outbox") == 4
 
     asyncio.run(check())
 

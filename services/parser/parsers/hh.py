@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import random
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
+from aiohttp import ClientSession
 from bs4 import BeautifulSoup
 
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy
+from services.parser.config import ParserConfig
 from .base import Listing, VacancyParser, job_posting, parse_datetime, schedule_code
 
 MOSCOW = timezone(timedelta(hours=3))
@@ -21,6 +27,41 @@ class HHParser(VacancyParser):
     """Read the search state embedded in hh.ru HTML and visit canonical cards."""
 
     source = PlatformSource.HH
+
+    def __init__(
+        self,
+        session: ClientSession,
+        config: ParserConfig,
+        request_semaphore: asyncio.Semaphore | None = None,
+    ) -> None:
+        super().__init__(session, config, request_semaphore)
+        self._request_lock = asyncio.Lock()
+        self._last_request_start: float | None = None
+
+    @asynccontextmanager
+    async def _request_slot(self) -> AsyncIterator[None]:
+        # Search and detail pages share one clock. Habr can use the entire
+        # shared semaphore while hh is waiting for its next request.
+        async with self._request_lock:
+            if self._last_request_start is not None:
+                interval = random.uniform(
+                    self.config.hh_request_interval_min_seconds,
+                    self.config.hh_request_interval_max_seconds,
+                )
+                remaining = self._last_request_start + interval - monotonic()
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+            async with self._request_semaphore:
+                self._last_request_start = monotonic()
+                yield
+
+    async def _iter_details(
+        self, candidates: list[Listing]
+    ) -> AsyncGenerator[Vacancy | None, None]:
+        # Let the pipeline persist each card before issuing another request.
+        # A CAPTCHA then leaves no queued hh requests to cancel.
+        for item in candidates:
+            yield await self._load_detail(item)
 
     async def _pages(
         self, published_from: datetime, page_size: int, max_pages: int

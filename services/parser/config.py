@@ -1,4 +1,6 @@
-from pydantic import Field
+from typing import Self
+
+from pydantic import Field, PositiveFloat, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +34,12 @@ class ParserConfig(BaseSettings):
 
     hh_base_url: str = Field(validation_alias="PARSER_HH_BASE_URL")
     hh_search_url: str = Field(validation_alias="PARSER_HH_SEARCH_URL")
+    hh_request_interval_min_seconds: PositiveFloat = Field(
+        validation_alias="PARSER_HH_REQUEST_INTERVAL_MIN_SECONDS", allow_inf_nan=False
+    )
+    hh_request_interval_max_seconds: PositiveFloat = Field(
+        validation_alias="PARSER_HH_REQUEST_INTERVAL_MAX_SECONDS", allow_inf_nan=False
+    )
     hh_professional_role_ids: list[int] = Field(
         validation_alias="PARSER_HH_PROFESSIONAL_ROLE_IDS", min_length=1
     )
@@ -62,3 +70,9 @@ class ParserConfig(BaseSettings):
     publish_lease_seconds: int = Field(
         validation_alias="PARSER_PUBLISH_LEASE_SECONDS", ge=10
     )
+
+    @model_validator(mode="after")
+    def validate_hh_interval(self) -> Self:
+        if self.hh_request_interval_min_seconds > self.hh_request_interval_max_seconds:
+            raise ValueError("Minimum hh request interval exceeds maximum")
+        return self

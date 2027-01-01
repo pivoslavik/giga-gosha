@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import aclosing
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from packages.platforms import PlatformSource
 from .config import ParserConfig
-from .parsers.base import Listing, VacancyParser
+from .parsers.base import Listing, SourceAccessError, VacancyParser
 from .registry import ParserRegistry
 
 if TYPE_CHECKING:
@@ -53,24 +54,25 @@ async def run_platform_pass(
     scanned = 0
     changed = 0
 
-    async for vacancy in parser.iter_vacancies(
+    vacancies = parser.iter_vacancies(
         published_from=published_from,
         page_size=config.page_size,
         max_pages=config.max_pages,
         select_details=select_details,
-    ):
-        if vacancy.source is not source:
-            raise ValueError(
-                "Parser registry mismatch: "
-                f"{source.value} yielded {vacancy.source.value}"
-            )
-        scanned += 1
-        if await repository.upsert_vacancy(vacancy, checked_at=started_at):
-            changed += 1
+    )
+    async with aclosing(vacancies):
+        async for vacancy in vacancies:
+            if vacancy.source is not source:
+                raise ValueError(
+                    "Parser registry mismatch: "
+                    f"{source.value} yielded {vacancy.source.value}"
+                )
+            scanned += 1
+            if await repository.upsert_vacancy(vacancy, checked_at=started_at):
+                changed += 1
 
-    # A failed page/detail listing raises out of the async iterator and does
-    # not advance the checkpoint. Individual malformed detail cards are
-    # skipped by the adapter and do not invalidate the completed source pass.
+    # This point is reached only after the iterator finishes normally.
+    # A CAPTCHA leaves earlier commits intact and the checkpoint unchanged.
     await repository.save_checkpoint(source, started_at)
     logger.info(
         "Platform pass completed: source=%s scanned=%s changed=%s",
@@ -81,28 +83,31 @@ async def run_platform_pass(
     return {"source": source.value, "scanned": scanned, "changed": changed}
 
 
+async def run_source(
+    repository: "ParserRepository",
+    parser: VacancyParser,
+    config: ParserConfig,
+) -> dict[str, int | str] | Exception:
+    """Keep failures local to one source, without swallowing cancellation."""
+    source = parser.source
+    try:
+        return await run_platform_pass(source, parser, repository, config)
+    except SourceAccessError as error:
+        logger.warning(
+            "Stopped %s pass without advancing checkpoint: %s", source.value, error
+        )
+        return error
+    except Exception as error:
+        logger.exception("Platform pass failed: source=%s", source.value)
+        return error
+
+
 async def run_pipeline(
     repository: "ParserRepository",
     registry: ParserRegistry,
     config: ParserConfig,
 ) -> list[dict[str, int | str] | Exception]:
     """Run each registered platform independently and concurrently."""
-    sources = list(registry.items())
-    results = await asyncio.gather(
-        *(
-            run_platform_pass(source, parser, repository, config)
-            for source, parser in sources
-        ),
-        return_exceptions=True,
+    return await asyncio.gather(
+        *(run_source(repository, parser, config) for parser in registry.values())
     )
-    for (source, _parser), result in zip(sources, results, strict=True):
-        if isinstance(result, BaseException):
-            if isinstance(result, asyncio.CancelledError):
-                raise result
-            logger.error(
-                "Platform pass failed: source=%s error=%s",
-                source.value,
-                result,
-                exc_info=(type(result), result, result.__traceback__),
-            )
-    return results

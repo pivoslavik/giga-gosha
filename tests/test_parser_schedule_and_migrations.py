@@ -2,12 +2,13 @@ import asyncio
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from services.parser import scheduler
+from services.parser import pipeline, scheduler
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from services.migrations.runner import discover_migrations
 from services.parser.config import ParserConfig
+from services.parser.parsers.base import SourceAccessError
 from services.parser.registry import ParserRegistry
 from services.parser.pipeline import run_platform_pass
 from packages.vacancies import Vacancy
@@ -29,6 +30,8 @@ def make_config():
         http_user_agent="GigaGoshaTests/1.0 (educational project)",
         hh_base_url="https://hh.ru",
         hh_search_url="https://hh.ru/search/vacancy",
+        hh_request_interval_min_seconds=1,
+        hh_request_interval_max_seconds=2,
         hh_professional_role_ids=[156, 160],
         habr_api_url="https://career.habr.com/api/frontend/vacancies",
         habr_base_url="https://career.habr.com",
@@ -45,14 +48,14 @@ def make_config():
     )
 
 
-def test_parser_waits_only_for_remaining_interval(monkeypatch):
+def test_parser_waits_remaining_interval_but_full_interval_after_captcha(monkeypatch):
     loop = Mock()
-    loop.time.side_effect = [0, 40, 600, 1300]
+    loop.time.side_effect = [0, 40, 600, 1300, 1300, 2000]
     pauses = []
 
     async def sleep(delay):
         pauses.append(delay)
-        if len(pauses) == 2:
+        if len(pauses) == 3:
             raise asyncio.CancelledError
 
     clock = Mock(
@@ -60,17 +63,15 @@ def test_parser_waits_only_for_remaining_interval(monkeypatch):
         sleep=sleep,
         CancelledError=asyncio.CancelledError,
     )
-    pipeline = AsyncMock()
+    run_pass = AsyncMock(side_effect=[{}, {}, SourceAccessError("CAPTCHA")])
     monkeypatch.setattr(scheduler, "asyncio", clock)
-    monkeypatch.setattr(scheduler, "run_pipeline", pipeline)
+    monkeypatch.setattr(pipeline, "run_platform_pass", run_pass)
+    config = ParserConfig(_env_file=ROOT / ".env.example")
+    parser = ParserRegistry.create(session=object(), config=config)[PlatformSource.HH]
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(
-            scheduler.scheduler_loop(
-                None, None, ParserConfig(_env_file=ROOT / ".env.example")
-            )
-        )
-    assert pipeline.await_count == 2
-    assert pauses == [560, 0]
+        asyncio.run(scheduler._source_loop(None, parser, config))
+    assert run_pass.await_count == 3
+    assert pauses == [560, 0, 600]
 
 
 def test_parser_registry_shares_one_configured_concurrency_limit():
@@ -81,6 +82,41 @@ def test_parser_registry_shares_one_configured_concurrency_limit():
         registry[PlatformSource.HABR]._request_semaphore
     )
     assert registry[PlatformSource.HH]._request_semaphore._value == 5
+
+
+def test_habr_repeats_while_hh_is_still_on_first_pass(monkeypatch):
+    async def check():
+        config = make_config()
+        registry = ParserRegistry.create(session=object(), config=config)
+        hh_started = asyncio.Event()
+        habr_repeated = asyncio.Event()
+        passes = []
+
+        async def run_source(repo, parser, config):
+            passes.append(parser.source)
+            if parser.source is PlatformSource.HH:
+                hh_started.set()
+                await asyncio.Event().wait()
+            await hh_started.wait()
+            if passes.count(PlatformSource.HABR) == 2:
+                habr_repeated.set()
+                await asyncio.Event().wait()
+            return {}
+
+        monkeypatch.setattr(scheduler, "run_source", run_source)
+        monkeypatch.setattr(
+            scheduler, "asyncio", Mock(wraps=asyncio, sleep=AsyncMock())
+        )
+        task = asyncio.create_task(scheduler.scheduler_loop(None, registry, config))
+        try:
+            await asyncio.wait_for(habr_repeated.wait(), 1)
+            assert passes.count(PlatformSource.HH) == 1
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(check())
 
 
 def test_pipeline_revisits_vacancies_in_rolling_window_instead_of_filtering_known_ids():
