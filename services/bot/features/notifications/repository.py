@@ -11,7 +11,7 @@ class NotificationsRepository:
             # Resolving the recipient here also rejects unknown application owners.
             async with conn.transaction():
                 application = await conn.fetchrow(
-                    "SELECT user_id,status FROM applications WHERE application_id=$1",
+                    "SELECT user_id, status, duplicate_of FROM applications WHERE application_id=$1",
                     event.payload.application_id,
                 )
                 if (
@@ -19,7 +19,10 @@ class NotificationsRepository:
                     or str(application["user_id"]) != event.payload.user_id
                 ):
                     raise ValueError("Notification application owner does not match")
-                if application["status"] != "awaiting_user":
+                if (
+                    application["duplicate_of"] is not None
+                    or application["status"] != "awaiting_user"
+                ):
                     return
                 await conn.execute(
                     """INSERT INTO application_notifications(event_id,user_id,data)
@@ -38,7 +41,7 @@ class NotificationsRepository:
                     JOIN users u ON u.id=n.user_id
                     JOIN applications a ON a.application_id=(n.data #>> '{payload,applicationId}')::uuid
                     LEFT JOIN notification_settings s ON s.user_id=n.user_id
-                    WHERE a.status='awaiting_user' AND n.sent_at IS NULL AND n.retry_at<=clock_timestamp()
+                    WHERE a.duplicate_of IS NULL AND a.status='awaiting_user' AND n.sent_at IS NULL AND n.retry_at<=clock_timestamp()
                     AND (n.lease_until IS NULL OR n.lease_until<=clock_timestamp())
                     AND CASE
                         WHEN COALESCE(s.window_start,'09:00'::time) <= COALESCE(s.window_end,'19:00'::time)

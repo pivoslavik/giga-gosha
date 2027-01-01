@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .legacy import detect_legacy_versions
+
 if TYPE_CHECKING:
     import asyncpg
 
@@ -64,12 +66,36 @@ async def migrate_up(connection: asyncpg.Connection, directory: Path) -> list[st
             applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
         )
         """)
+    migrations = discover_migrations(directory)
+    async with connection.transaction():
+        if not await connection.fetchval(
+            "SELECT EXISTS (SELECT FROM schema_migrations)"
+        ):
+            legacy = await detect_legacy_versions(connection, migrations)
+            for migration in legacy:
+                await connection.execute(
+                    "INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)",
+                    migration.version,
+                    migration.name,
+                    migration.checksum,
+                )
+        # The preview branch applied this exact SQL as 000007. Move its
+        # tracking entry only if both the name and checksum still match.
+        for migration in migrations:
+            if migration.name == "create_parser_tables":
+                await connection.execute(
+                    """UPDATE schema_migrations SET version = $1
+                       WHERE version = '000007' AND name = $2 AND checksum = $3""",
+                    migration.version,
+                    migration.name,
+                    migration.checksum,
+                )
+
     applied = await connection.fetch(
         "SELECT version, checksum FROM schema_migrations ORDER BY version"
     )
     applied_by_version = {row["version"]: row["checksum"] for row in applied}
     completed = []
-    migrations = discover_migrations(directory)
     available_versions = {migration.version for migration in migrations}
     missing_files = set(applied_by_version) - available_versions
     if missing_files:

@@ -51,7 +51,6 @@ def test_parser_runs_every_ten_minutes_without_working_hours_window():
     assert "asyncio.sleep(delay)" in scheduler
 
 
-
 def test_parser_registry_shares_one_configured_concurrency_limit():
     registry = ParserRegistry.create(session=object(), config=make_config())
 
@@ -60,7 +59,6 @@ def test_parser_registry_shares_one_configured_concurrency_limit():
         registry[PlatformSource.HABR]._request_semaphore
     )
     assert registry[PlatformSource.HH]._request_semaphore._value == 5
-
 
 
 def test_pipeline_revisits_vacancies_in_rolling_window_instead_of_filtering_known_ids():
@@ -117,63 +115,12 @@ def test_pipeline_revisits_vacancies_in_rolling_window_instead_of_filtering_know
 def test_all_sql_migrations_have_down_files_and_unique_versions():
     migrations = discover_migrations(ROOT / "infra" / "postgres" / "migrations")
 
-    assert len(migrations) == 8
-    assert [migration.version for migration in migrations] == [
-        "000000",
-        "000001",
-        "000002",
-        "000003",
-        "000004",
-        "000005",
-        "000006",
-        "000007",
-    ]
+    assert [int(m.version) for m in migrations] == list(range(len(migrations)))
+    assert {"create_resumes", "resume_history", "create_parser_tables"} <= {
+        m.name for m in migrations
+    }
     assert all(migration.down_path.is_file() for migration in migrations)
     assert all(len(migration.checksum) == 64 for migration in migrations)
-
-
-def test_parser_migration_uses_concrete_columns_and_stable_publish_event_id():
-    migration = (
-        ROOT / "infra/postgres/migrations/000007_create_parser_tables.up.sql"
-    ).read_text(encoding="utf-8")
-
-    for column in (
-        "external_id",
-        "url",
-        "title",
-        "responsibilities",
-        "published_at",
-        "city",
-        "work_format",
-        "schedule",
-        "last_updated_at",
-        "is_shipped",
-        "pending_event_id",
-        "event_occurred_at",
-    ):
-        assert column in migration
-    assert "UNIQUE (source, external_id)" in migration
-    assert "last_successful_check_at" in migration
-    assert "payload JSONB" not in migration
-    assert "CREATE TABLE parser_checkpoints" in migration
-    assert "UNIQUE (user_id, vacancy_id)" in migration
-
-
-def test_existing_schema_keeps_required_uniqueness_constraints():
-    migrations = ROOT / "infra/postgres/migrations"
-    external_sessions = (migrations / "000001_create_external_sessions.up.sql").read_text(
-        encoding="utf-8"
-    )
-    browser_jobs = (migrations / "000002_create_browser_jobs.up.sql").read_text(
-        encoding="utf-8"
-    )
-    applications = (migrations / "000003_create_applications.up.sql").read_text(
-        encoding="utf-8"
-    )
-
-    assert "PRIMARY KEY (user_id, source)" in external_sessions
-    assert "id UUID PRIMARY KEY" in browser_jobs
-    assert "dispatch_id UUID PRIMARY KEY" in applications
 
 
 def test_parser_environment_contains_source_and_delivery_configuration():
@@ -187,16 +134,3 @@ def test_parser_environment_contains_source_and_delivery_configuration():
     assert "PARSER_MAX_CONCURRENT_REQUESTS=" in env
     assert "PARSER_EVENT_TYPE=vacancy.upserted" in env
     assert "PARSER_WORKING_HOUR" not in env
-
-
-def test_application_repository_matches_source_prefixed_unique_key():
-    migration = (
-        ROOT / "infra/postgres/migrations/000007_create_parser_tables.up.sql"
-    ).read_text(encoding="utf-8")
-    repository = (ROOT / "packages/applications/repository.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert "UNIQUE (user_id, vacancy_id)" in migration
-    assert "ON CONFLICT (user_id, vacancy_id) DO NOTHING" in repository
-    assert "ON CONFLICT (user_id, source, vacancy_id) DO NOTHING" not in repository

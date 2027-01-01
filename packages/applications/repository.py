@@ -98,7 +98,7 @@ class ApplicationsRepository:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 application = await conn.fetchrow(
-                    """SELECT a.status FROM applications a
+                    """SELECT a.status, a.duplicate_of FROM applications a
                     JOIN users u ON u.id = a.user_id
                     WHERE a.application_id = $1
                         AND ($2::bigint IS NULL OR u.telegram_id = $2)
@@ -120,6 +120,9 @@ class ApplicationsRepository:
                             "Dispatch identifier is already in use"
                         )
                     return dispatch_id
+
+                if application["duplicate_of"] is not None:
+                    raise DispatchNotAllowed("Duplicate application is archived")
 
                 if application["status"] not in {
                     ApplicationStatus.READY,
@@ -195,7 +198,8 @@ class ApplicationsRepository:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 """SELECT a.* FROM applications a JOIN users u ON u.id = a.user_id
-                WHERE a.application_id = $1 AND u.telegram_id = $2""",
+                WHERE a.application_id = $1 AND u.telegram_id = $2
+                    AND a.duplicate_of IS NULL""",
                 application_id,
                 telegram_id,
             )
@@ -260,7 +264,8 @@ class ApplicationsRepository:
                 """SELECT o.dispatch_id, a.application_id
                 FROM application_outbox o
                 JOIN application_attempts a USING (dispatch_id)
-                WHERE o.published_at IS NULL
+                JOIN applications app ON app.application_id = a.application_id
+                WHERE o.published_at IS NULL AND app.duplicate_of IS NULL
                 ORDER BY o.created_at LIMIT $1""",
                 limit,
             )
@@ -292,7 +297,7 @@ class ApplicationsRepository:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 application = await conn.fetchrow("""SELECT a.* FROM applications a
-                    WHERE a.status = 'queued' AND EXISTS (
+                    WHERE a.duplicate_of IS NULL AND a.status = 'queued' AND EXISTS (
                         SELECT 1 FROM application_attempts t
                         WHERE t.application_id = a.application_id
                             AND t.status = 'queued' AND t.received_at IS NOT NULL
@@ -471,8 +476,9 @@ class ApplicationsRepository:
     async def pending_notifications(self, limit: int = 100) -> list[ActionNotification]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                """SELECT payload FROM application_notification_outbox
-                WHERE published_at IS NULL ORDER BY created_at, event_id LIMIT $1""",
+                """SELECT payload FROM application_notification_outbox o
+                JOIN applications a USING (application_id)
+                WHERE published_at IS NULL AND a.duplicate_of IS NULL ORDER BY created_at, event_id LIMIT $1""",
                 limit,
             )
         return [ActionNotification.model_validate_json(row["payload"]) for row in rows]
@@ -491,7 +497,7 @@ class ApplicationsRepository:
             async with conn.transaction():
                 applications = await conn.fetch(
                     """SELECT a.application_id FROM applications a
-                    WHERE a.status = 'sending' AND EXISTS (
+                    WHERE a.duplicate_of IS NULL AND a.status = 'sending' AND EXISTS (
                         SELECT 1 FROM application_attempts t
                         WHERE t.application_id = a.application_id
                             AND t.status = 'sending'
