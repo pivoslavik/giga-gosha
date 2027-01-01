@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from packages.platforms import PlatformSource
 from .config import ParserConfig
-from .parsers.base import VacancyParser
+from .parsers.base import Listing, VacancyParser
 from .registry import ParserRegistry
 
 if TYPE_CHECKING:
@@ -25,19 +25,31 @@ async def run_platform_pass(
     """Refresh a rolling window and persist new or changed vacancy revisions."""
     started_at = datetime.now(timezone.utc)
     checkpoint = await repository.get_checkpoint(source)
-    if checkpoint is None:
-        logger.info("Starting the initial vacancy scan: source=%s", source.value)
-    else:
-        logger.debug(
-            "Last successful vacancy scan: source=%s checked_at=%s",
-            source.value,
-            checkpoint.isoformat(),
-        )
-
-    # Keep a rolling lookback window on every run, not only on the first run.
-    # This allows edits to an already stored vacancy to be detected. The
-    # checkpoint records a successful scan; it is not used to filter known IDs.
+    # Revisit the listing window for edits, and cover a longer outage from
+    # the last successful start. Only download new, changed or stale cards.
     published_from = started_at - timedelta(days=config.initial_lookback_days)
+    if checkpoint is not None:
+        published_from = min(published_from, checkpoint)
+    refresh_before = started_at - timedelta(seconds=config.detail_refresh_seconds)
+
+    async def select_details(items: list[Listing]) -> list[Listing]:
+        checked = await repository.detail_checks(
+            source, [i["external_id"] for i in items]
+        )
+        selected = []
+        for item in items:
+            last = checked.get(item["external_id"])
+            changed_at = item.get("changed_at")
+            published_at = item["published_at"]
+            if (
+                last is None
+                or (changed_at and changed_at > last)
+                or (published_at and published_at > last)
+                or (not changed_at and last <= refresh_before)
+            ):
+                selected.append(item)
+        return selected
+
     scanned = 0
     changed = 0
 
@@ -45,6 +57,7 @@ async def run_platform_pass(
         published_from=published_from,
         page_size=config.page_size,
         max_pages=config.max_pages,
+        select_details=select_details,
     ):
         if vacancy.source is not source:
             raise ValueError(
@@ -52,13 +65,13 @@ async def run_platform_pass(
                 f"{source.value} yielded {vacancy.source.value}"
             )
         scanned += 1
-        if await repository.upsert_vacancy(vacancy):
+        if await repository.upsert_vacancy(vacancy, checked_at=started_at):
             changed += 1
 
     # A failed page/detail listing raises out of the async iterator and does
     # not advance the checkpoint. Individual malformed detail cards are
     # skipped by the adapter and do not invalidate the completed source pass.
-    await repository.save_checkpoint(source, datetime.now(timezone.utc))
+    await repository.save_checkpoint(source, started_at)
     logger.info(
         "Platform pass completed: source=%s scanned=%s changed=%s",
         source.value,

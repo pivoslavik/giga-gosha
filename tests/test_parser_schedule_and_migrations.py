@@ -1,4 +1,8 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from services.parser import scheduler
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -41,14 +45,32 @@ def make_config():
     )
 
 
-def test_parser_runs_every_ten_minutes_without_working_hours_window():
-    config = make_config()
-    scheduler = (ROOT / "services/parser/scheduler.py").read_text(encoding="utf-8")
+def test_parser_waits_only_for_remaining_interval(monkeypatch):
+    loop = Mock()
+    loop.time.side_effect = [0, 40, 600, 1300]
+    pauses = []
 
-    assert config.interval_seconds == 600
-    assert "working_hour" not in scheduler
-    assert "datetime.now" not in scheduler
-    assert "asyncio.sleep(delay)" in scheduler
+    async def sleep(delay):
+        pauses.append(delay)
+        if len(pauses) == 2:
+            raise asyncio.CancelledError
+
+    clock = Mock(
+        get_running_loop=lambda: loop,
+        sleep=sleep,
+        CancelledError=asyncio.CancelledError,
+    )
+    pipeline = AsyncMock()
+    monkeypatch.setattr(scheduler, "asyncio", clock)
+    monkeypatch.setattr(scheduler, "run_pipeline", pipeline)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            scheduler.scheduler_loop(
+                None, None, ParserConfig(_env_file=ROOT / ".env.example")
+            )
+        )
+    assert pipeline.await_count == 2
+    assert pauses == [560, 0]
 
 
 def test_parser_registry_shares_one_configured_concurrency_limit():
@@ -75,7 +97,9 @@ def test_pipeline_revisits_vacancies_in_rolling_window_instead_of_filtering_know
     class Parser:
         source = PlatformSource.HH
 
-        async def iter_vacancies(self, published_from, page_size, max_pages):
+        async def iter_vacancies(
+            self, published_from, page_size, max_pages, *, select_details
+        ):
             self.published_from = published_from
             self.page_size = page_size
             self.max_pages = max_pages
@@ -90,7 +114,7 @@ def test_pipeline_revisits_vacancies_in_rolling_window_instead_of_filtering_know
             assert source is PlatformSource.HH
             return self.checkpoint
 
-        async def upsert_vacancy(self, item):
+        async def upsert_vacancy(self, item, *, checked_at):
             self.saved.append(item)
             return True
 
