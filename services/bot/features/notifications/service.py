@@ -51,26 +51,26 @@ def is_inside_window(current: time, start: time, end: time) -> bool:
     return False
 
 
-def notification_is_eligible(row, now: datetime | None = None) -> bool:
-    event = NotificationEvent.model_validate(row["data"])
-    kind = event.payload.kind
+def _obsolete_action(row) -> bool:
+    return (
+        row["kind"] == NotificationKind.APPLICATION_ACTION_REQUIRED
+        and row["application_id"] is not None
+        and (
+            row["application_status"] != "awaiting_user"
+            or row["duplicate_of"] is not None
+        )
+    )
 
-    if (
-        kind == NotificationKind.APPLICATION_ACTION_REQUIRED
-        and event.payload.application_id is not None
-        and row.get("application_status") != "awaiting_user"
-    ):
-        return False
 
-    # A user action required for an open application is delivered immediately.
-    if kind == NotificationKind.APPLICATION_ACTION_REQUIRED:
-        return True
-
-    now = now or datetime.now(MOSCOW)
+def _window_open(row, now: datetime) -> bool:
     current = now.astimezone(MOSCOW).time()
-    start = row.get("window_start") or time(9, 0)
-    end = row.get("window_end") or time(19, 0)
+    start = row["window_start"] or time(9, 0)
+    end = row["window_end"] or time(19, 0)
     return is_inside_window(current, start, end)
+
+
+def notification_is_eligible(row, now: datetime | None = None) -> bool:
+    return not _obsolete_action(row) and _window_open(row, now or datetime.now(MOSCOW))
 
 
 def render_notification(data: dict):
@@ -97,6 +97,8 @@ def render_notification(data: dict):
 
 
 async def accept_message(repository, value):
+    if value is None:
+        raise InvalidNotification("Empty Kafka value")
     data = json.loads(value)
     event = NotificationEvent.model_validate(data)
     if (
@@ -134,7 +136,6 @@ async def process_notification_message(
     except (
         json.JSONDecodeError,
         UnicodeDecodeError,
-        TypeError,
         ValidationError,
         InvalidNotification,
     ) as error:
@@ -194,43 +195,58 @@ async def consume(repository, brokers, topic, group, dlq_topic):
         await producer.stop()
 
 
+async def _send_part(repository, bot, row) -> None:
+    try:
+        messages, keyboard = render_notification(row["data"])
+        index = row["next_part"]
+        if index >= len(messages):
+            await repository.cancel(row)
+            return
+        last = index == len(messages) - 1
+        await bot.send_message(
+            chat_id=row["telegram_id"],
+            text=messages[index],
+            parse_mode=None,
+            reply_markup=keyboard if last else None,
+            request_timeout=20,
+        )
+    except TelegramRetryAfter as error:
+        await repository.retry(row, max(error.retry_after, 1))
+    except TelegramAPIError:
+        await repository.retry(row)
+    except Exception:
+        await repository.retry(row)
+        raise
+    else:
+        await repository.delivered(row, last)
+
+
 async def deliver_once(repository: NotificationsRepository, bot) -> bool:
-    candidates = await repository.pending_candidates()
-    now = datetime.now(MOSCOW)
-    for candidate in candidates:
-        if not notification_is_eligible(candidate, now):
-            continue
-        row = await repository.claim(candidate["event_id"])
-        if row is None:
-            continue
-        if not notification_is_eligible(row, now):
-            await repository.release(row)
-            continue
-        try:
-            messages, keyboard = render_notification(row["data"])
-            index = row["next_part"]
-            if index >= len(messages):
-                await repository.delivered(row, True)
-                return True
-            last = index == len(messages) - 1
-            await bot.send_message(
-                chat_id=row["telegram_id"],
-                text=messages[index],
-                parse_mode=None,
-                reply_markup=keyboard if last else None,
-                request_timeout=20,
-            )
-        except TelegramRetryAfter as error:
-            await repository.retry(row, max(error.retry_after, 1))
-        except TelegramAPIError:
-            await repository.retry(row)
-        except Exception:
-            await repository.retry(row)
-            raise
-        else:
-            await repository.delivered(row, last)
-        return True
-    return False
+    after = None
+    page_size = 100
+    while True:
+        candidates = await repository.pending_candidates(page_size, after=after)
+        now = datetime.now(MOSCOW)
+        for candidate in candidates:
+            # Closed windows are temporary. Stale actions can be retired immediately.
+            if not _obsolete_action(candidate) and not _window_open(candidate, now):
+                continue
+            row = await repository.claim(candidate["event_id"])
+            if row is None:
+                continue
+            # The application or settings may have changed since the page was read.
+            if not notification_is_eligible(row):
+                if _obsolete_action(row):
+                    await repository.cancel(row)
+                else:
+                    await repository.release(row)
+                continue
+            await _send_part(repository, bot, row)
+            return True
+        if len(candidates) < page_size:
+            return False
+        last = candidates[-1]
+        after = last["created_at"], last["event_id"]
 
 
 async def deliver(repository, bot):

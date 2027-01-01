@@ -21,6 +21,11 @@ docker compose up -d --build --wait
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt \
+  -r services/bot/requirements.txt \
+  -r services/parser/requirements.txt \
+  -r services/migrations/requirements.txt
 black --check packages services
+python -m compileall -q packages services tests
+python -m pytest -q
 ```

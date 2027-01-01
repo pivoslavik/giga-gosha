@@ -47,12 +47,13 @@ class NotificationPayload(BaseModel):
             NotificationKind.ERROR_MESSAGES,
         } and (self.text is None or not self.text.strip()):
             raise ValueError(f"{self.kind.value} needs non-empty text")
-        if (
-            self.kind == NotificationKind.APPLICATION_ACTION_REQUIRED
-            and not (self.text and self.text.strip())
-            and self.data is None
-        ):
-            raise ValueError("application_action_required needs text or action data")
+        if self.kind == NotificationKind.APPLICATION_ACTION_REQUIRED:
+            if self.data is not None and self.application_id is None:
+                raise ValueError("action data requires applicationId")
+            if self.data is None and not (self.text and self.text.strip()):
+                raise ValueError(
+                    "application_action_required needs text or action data"
+                )
         return self
 
 
