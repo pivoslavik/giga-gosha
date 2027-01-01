@@ -128,3 +128,109 @@ def test_reject_partial_legacy_schema():
             )
 
     asyncio.run(check())
+
+
+def vacancy(title="Developer"):
+    from packages.vacancies import Vacancy
+
+    return Vacancy(
+        vacancyId="hh:123",
+        source="hh",
+        externalId="123",
+        url="https://hh.ru/vacancy/123",
+        title=title,
+        responsibilities="Build APIs",
+    )
+
+
+def test_outbox_keeps_each_revision_and_fences_old_publishers():
+    from services.parser.infrastructure.postgres import ParserRepository
+
+    async def check():
+        async with database() as pool:
+            async with pool.acquire() as db:
+                await migrate_up(db, MIGRATIONS)
+            repo = ParserRepository(pool)
+            assert await repo.upsert_vacancy(vacancy())
+            assert not await repo.upsert_vacancy(vacancy())
+            assert await repo.upsert_vacancy(vacancy("Backend"))
+
+            async def claim():
+                return await repo.claim_vacancies(batch_size=50, lease_seconds=120)
+
+            token, rows = await claim()
+            assert [(r["revision"], r["title"]) for r in rows] == [(1, "Developer")]
+            assert not (await claim())[1]
+            await pool.execute("UPDATE vacancy_outbox SET lease_until=now()")
+            retry, again = await claim()
+            assert again == rows
+            assert not await repo.mark_vacancy_shipped("hh:123", 1, token)
+            await repo.mark_publish_failed("hh:123", 1, retry, "offline", 60)
+            assert not (await claim())[1]
+            await pool.execute("UPDATE vacancy_outbox SET publish_after=now()")
+            retry, again = await claim()
+            assert again == rows
+            assert await repo.mark_vacancy_shipped("hh:123", 1, retry)
+            assert not await pool.fetchval("SELECT is_shipped FROM vacancies")
+            token, rows = await claim()
+            assert [(r["revision"], r["title"]) for r in rows] == [(2, "Backend")]
+            assert await repo.mark_vacancy_shipped("hh:123", 2, token)
+            await pool.execute(
+                "UPDATE vacancies SET last_updated_at=now()-interval '2 hours'"
+            )
+            assert await pool.fetchval("SELECT is_shipped FROM vacancies")
+            assert not (await claim())[1]
+
+    asyncio.run(check())
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_KAFKA_BROKERS"), reason="requires TEST_KAFKA_BROKERS"
+)
+def test_delivery_to_kafka():
+    from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
+    from packages.vacancies import VacancyUpsertedEvent
+    from services.parser.config import ParserConfig
+    from services.parser.infrastructure.kafka import KafkaPublisher
+    from services.parser.infrastructure.postgres import ParserRepository
+
+    async def check():
+        config = ParserConfig(
+            _env_file=".env.example",
+            KAFKA_BROKERS=os.environ["TEST_KAFKA_BROKERS"],
+            KAFKA_VACANCIES_TOPIC="test.vacancies." + uuid4().hex,
+        )
+        async with database() as pool:
+            async with pool.acquire() as db:
+                await migrate_up(db, MIGRATIONS)
+            repo = ParserRepository(pool)
+            await repo.upsert_vacancy(vacancy())
+            await repo.upsert_vacancy(vacancy("Backend"))
+            await KafkaPublisher.ensure_topic(config)
+            async with AIOKafkaProducer(
+                bootstrap_servers=config.kafka_brokers,
+                enable_idempotence=True,
+                acks="all",
+            ) as producer:
+                publisher = KafkaPublisher(repo, producer, config)
+                assert [await publisher.publish_once() for _ in range(3)] == [1, 1, 0]
+            async with AIOKafkaConsumer(
+                config.kafka_topic,
+                bootstrap_servers=config.kafka_brokers,
+                auto_offset_reset="earliest",
+                enable_auto_commit=False,
+            ) as consumer:
+                messages = [
+                    await asyncio.wait_for(consumer.getone(), 15) for _ in range(2)
+                ]
+            events = [
+                VacancyUpsertedEvent.model_validate_json(m.value) for m in messages
+            ]
+            assert [m.key for m in messages] == [b"hh:123"] * 2
+            assert [(e.payload.revision, e.payload.title) for e in events] == [
+                (1, "Developer"),
+                (2, "Backend"),
+            ]
+            assert events[0].event_id != events[1].event_id
+
+    asyncio.run(check())

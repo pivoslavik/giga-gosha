@@ -53,8 +53,8 @@ class ParserConfig(BaseSettings):
     publish_batch_size: int = Field(
         validation_alias="PARSER_PUBLISH_BATCH_SIZE", ge=1, le=500
     )
-    publish_retry_interval_seconds: int = Field(
-        validation_alias="PARSER_PUBLISH_RETRY_INTERVAL_SECONDS", ge=60
+    detail_refresh_seconds: int = Field(
+        validation_alias="PARSER_DETAIL_REFRESH_SECONDS", ge=60
     )
     publish_error_retry_seconds: int = Field(
         validation_alias="PARSER_PUBLISH_ERROR_RETRY_SECONDS", ge=1

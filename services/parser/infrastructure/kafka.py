@@ -55,7 +55,6 @@ class KafkaPublisher:
     async def publish_once(self) -> int:
         claim_token, rows = await self.repository.claim_vacancies(
             batch_size=self.config.publish_batch_size,
-            retry_interval_seconds=self.config.publish_retry_interval_seconds,
             lease_seconds=self.config.publish_lease_seconds,
         )
         published = 0

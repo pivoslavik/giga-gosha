@@ -35,7 +35,7 @@ def make_config():
         kafka_replication_factor=1,
         publish_idle_seconds=5,
         publish_batch_size=50,
-        publish_retry_interval_seconds=3600,
+        detail_refresh_seconds=3600,
         publish_error_retry_seconds=60,
         publish_lease_seconds=120,
     )

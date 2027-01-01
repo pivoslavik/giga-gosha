@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
@@ -46,150 +46,129 @@ class ParserRepository:
                 checked_at,
             )
 
-    async def upsert_vacancy(self, vacancy: Vacancy) -> bool:
-        """Persist every seen item; increment revision only when fields changed."""
-        async with self.pool.acquire() as connection:
-            row = await connection.fetchrow(
-                """
-                INSERT INTO vacancies (
-                    vacancy_id, source, external_id, url, title,
-                    responsibilities, published_at, city, work_format,
-                    schedule, revision, last_updated_at, is_shipped,
-                    publish_after, pending_event_id, event_occurred_at
-                )
-                VALUES (
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-                    1, clock_timestamp(), FALSE, clock_timestamp(), $11, clock_timestamp()
-                )
+    async def detail_checks(
+        self, source: PlatformSource, external_ids: list[str]
+    ) -> dict[str, datetime]:
+        rows = await self.pool.fetch(
+            """SELECT external_id, details_checked_at FROM vacancies
+               WHERE source = $1 AND external_id = ANY($2::text[])
+                 AND details_checked_at IS NOT NULL""",
+            source.value,
+            external_ids,
+        )
+        return {r["external_id"]: r["details_checked_at"] for r in rows}
+
+    async def upsert_vacancy(
+        self, vacancy: Vacancy, *, checked_at: datetime | None = None
+    ) -> bool:
+        # A single statement locks the vacancy, assigns a revision and records
+        # the immutable snapshot. Updating the scan time alone creates no event.
+        event_id = await self.pool.fetchval(
+            """
+            WITH saved AS (
+                INSERT INTO vacancies AS v (
+                    vacancy_id, source, external_id, url, title, responsibilities,
+                    published_at, city, work_format, schedule, details_checked_at
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
                 ON CONFLICT (source, external_id) DO UPDATE SET
-                    vacancy_id = EXCLUDED.vacancy_id,
-                    url = EXCLUDED.url,
-                    title = EXCLUDED.title,
+                    url = EXCLUDED.url, title = EXCLUDED.title,
                     responsibilities = EXCLUDED.responsibilities,
-                    published_at = EXCLUDED.published_at,
-                    city = EXCLUDED.city,
-                    work_format = EXCLUDED.work_format,
-                    schedule = EXCLUDED.schedule,
-                    revision = vacancies.revision + 1,
-                    last_updated_at = clock_timestamp(),
-                    is_shipped = FALSE,
-                    publish_after = clock_timestamp(),
-                    pending_event_id = EXCLUDED.pending_event_id,
-                    event_occurred_at = clock_timestamp(),
-                    publish_claim_token = NULL,
-                    publish_lease_until = NULL,
-                    publish_attempts = 0,
-                    last_publish_error = NULL
-                WHERE (
-                    vacancies.vacancy_id,
-                    vacancies.url,
-                    vacancies.title,
-                    vacancies.responsibilities,
-                    vacancies.published_at,
-                    vacancies.city,
-                    vacancies.work_format,
-                    vacancies.schedule
-                ) IS DISTINCT FROM (
-                    EXCLUDED.vacancy_id,
-                    EXCLUDED.url,
-                    EXCLUDED.title,
-                    EXCLUDED.responsibilities,
-                    EXCLUDED.published_at,
-                    EXCLUDED.city,
-                    EXCLUDED.work_format,
-                    EXCLUDED.schedule
-                )
-                RETURNING vacancy_id
-                """,
-                vacancy.vacancy_id,
-                vacancy.source.value,
-                vacancy.external_id,
-                str(vacancy.url),
-                vacancy.title,
-                vacancy.responsibilities,
-                vacancy.published_at,
-                vacancy.city,
-                vacancy.work_format,
-                vacancy.schedule,
-                uuid4(),
+                    published_at = EXCLUDED.published_at, city = EXCLUDED.city,
+                    work_format = EXCLUDED.work_format, schedule = EXCLUDED.schedule,
+                    details_checked_at = EXCLUDED.details_checked_at,
+                    revision = v.revision + 1,
+                    last_updated_at = clock_timestamp(), is_shipped = FALSE
+                WHERE (v.url,v.title,v.responsibilities,v.published_at,v.city,v.work_format,v.schedule)
+                    IS DISTINCT FROM
+                    (EXCLUDED.url,EXCLUDED.title,EXCLUDED.responsibilities,EXCLUDED.published_at,
+                     EXCLUDED.city,EXCLUDED.work_format,EXCLUDED.schedule)
+                    AND (v.details_checked_at IS NULL OR v.details_checked_at <= EXCLUDED.details_checked_at)
+                RETURNING *
             )
-        return row is not None
+            INSERT INTO vacancy_outbox (
+                event_id, vacancy_id, revision, occurred_at, url, title,
+                responsibilities, published_at, city, work_format, schedule
+            )
+            SELECT $12, vacancy_id, revision, last_updated_at, url, title,
+                   responsibilities, published_at, city, work_format, schedule FROM saved
+            RETURNING event_id
+            """,
+            vacancy.vacancy_id,
+            vacancy.source.value,
+            vacancy.external_id,
+            str(vacancy.url),
+            vacancy.title,
+            vacancy.responsibilities,
+            vacancy.published_at,
+            vacancy.city,
+            vacancy.work_format,
+            vacancy.schedule,
+            checked_at or datetime.now(timezone.utc),
+            uuid4(),
+        )
+        if event_id is None:
+            await self.pool.execute(
+                """UPDATE vacancies SET details_checked_at = $2
+                   WHERE vacancy_id = $1 AND
+                     (details_checked_at IS NULL OR details_checked_at < $2)""",
+                vacancy.vacancy_id,
+                checked_at or datetime.now(timezone.utc),
+            )
+        return event_id is not None
 
     async def claim_vacancies(
-        self,
-        *,
-        batch_size: int,
-        retry_interval_seconds: int,
-        lease_seconds: int,
+        self, *, batch_size: int, lease_seconds: int
     ) -> tuple[UUID, list[dict[str, Any]]]:
-        claim_token = uuid4()
-        retry_interval = timedelta(seconds=retry_interval_seconds)
-        async with self.pool.acquire() as connection:
-            async with connection.transaction():
-                rows = await connection.fetch(
-                    """
-                    WITH eligible AS (
-                        SELECT vacancy_id
-                        FROM vacancies
-                        WHERE (
-                            is_shipped = FALSE
-                            OR last_updated_at <= clock_timestamp() - $1
-                        )
-                          AND (
-                              publish_after IS NULL
-                              OR publish_after <= clock_timestamp()
-                          )
-                          AND (
-                              publish_lease_until IS NULL
-                              OR publish_lease_until < clock_timestamp()
-                          )
-                        ORDER BY is_shipped ASC, last_updated_at ASC, vacancy_id
-                        FOR UPDATE SKIP LOCKED
-                        LIMIT $2
-                    )
-                    UPDATE vacancies AS vacancy
-                    SET publish_claim_token = $3,
-                        publish_lease_until = clock_timestamp()
-                            + make_interval(secs => $4),
-                        publish_attempts = publish_attempts + 1
-                    FROM eligible
-                    WHERE vacancy.vacancy_id = eligible.vacancy_id
-                    RETURNING vacancy.vacancy_id, vacancy.source,
-                        vacancy.external_id, vacancy.url, vacancy.title,
-                        vacancy.responsibilities, vacancy.published_at,
-                        vacancy.city, vacancy.work_format, vacancy.schedule,
-                        vacancy.revision, vacancy.pending_event_id,
-                        vacancy.event_occurred_at
-                    """,
-                    retry_interval,
-                    batch_size,
-                    claim_token,
-                    lease_seconds,
-                )
-        return claim_token, [dict(row) for row in rows]
+        token = uuid4()
+        rows = await self.pool.fetch(
+            """
+            WITH eligible AS (
+                SELECT o.event_id FROM vacancy_outbox o
+                WHERE o.published_to_kafka_at IS NULL AND o.publish_after <= now()
+                  AND (o.lease_until IS NULL OR o.lease_until <= now())
+                  AND NOT EXISTS (
+                      SELECT FROM vacancy_outbox older WHERE older.vacancy_id = o.vacancy_id
+                        AND older.revision < o.revision AND older.published_to_kafka_at IS NULL
+                  )
+                ORDER BY o.publish_after, o.occurred_at
+                LIMIT $1 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE vacancy_outbox o SET claim_token = $2,
+                lease_until = now() + make_interval(secs => $3), attempts = attempts + 1
+            FROM eligible e, vacancies v
+            WHERE o.event_id = e.event_id AND v.vacancy_id = o.vacancy_id
+            RETURNING o.vacancy_id, v.source, v.external_id, o.url, o.title,
+                o.responsibilities, o.published_at, o.city, o.work_format,
+                o.schedule, o.revision, o.event_id AS pending_event_id,
+                o.occurred_at AS event_occurred_at
+            """,
+            batch_size,
+            token,
+            lease_seconds,
+        )
+        return token, [dict(row) for row in rows]
 
     async def mark_vacancy_shipped(
         self, vacancy_id: str, revision: int, claim_token: UUID
     ) -> bool:
-        async with self.pool.acquire() as connection:
-            status = await connection.execute(
-                """
-                UPDATE vacancies
-                SET is_shipped = TRUE,
-                    last_updated_at = clock_timestamp(),
-                    publish_claim_token = NULL,
-                    publish_lease_until = NULL,
-                    publish_after = NULL,
-                    last_publish_error = NULL
-                WHERE vacancy_id = $1
-                  AND revision = $2
-                  AND publish_claim_token = $3
-                """,
-                vacancy_id,
-                revision,
-                claim_token,
+        return await self.pool.fetchval(
+            """
+            WITH shipped AS (
+                UPDATE vacancy_outbox SET published_to_kafka_at = clock_timestamp(),
+                    claim_token = NULL, lease_until = NULL, last_error = NULL
+                WHERE vacancy_id = $1 AND revision = $2 AND claim_token = $3
+                RETURNING vacancy_id, revision
+            ), current_revision AS (
+                UPDATE vacancies SET is_shipped = TRUE
+                FROM shipped s WHERE vacancies.vacancy_id = s.vacancy_id
+                    AND vacancies.revision = s.revision
             )
-        return status.endswith("1")
+            SELECT EXISTS (SELECT FROM shipped)
+            """,
+            vacancy_id,
+            revision,
+            claim_token,
+        )
 
     async def mark_publish_failed(
         self,
@@ -199,21 +178,13 @@ class ParserRepository:
         error: str,
         retry_seconds: int,
     ) -> None:
-        async with self.pool.acquire() as connection:
-            await connection.execute(
-                """
-                UPDATE vacancies
-                SET publish_claim_token = NULL,
-                    publish_lease_until = NULL,
-                    publish_after = clock_timestamp() + make_interval(secs => $4),
-                    last_publish_error = $5
-                WHERE vacancy_id = $1
-                  AND revision = $2
-                  AND publish_claim_token = $3
-                """,
-                vacancy_id,
-                revision,
-                claim_token,
-                retry_seconds,
-                error[:1000],
-            )
+        await self.pool.execute(
+            """UPDATE vacancy_outbox SET claim_token = NULL, lease_until = NULL,
+                   publish_after = now() + make_interval(secs => $4), last_error = $5
+               WHERE vacancy_id = $1 AND revision = $2 AND claim_token = $3""",
+            vacancy_id,
+            revision,
+            claim_token,
+            retry_seconds,
+            error[:1000],
+        )
