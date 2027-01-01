@@ -234,3 +234,79 @@ def test_delivery_to_kafka():
             assert events[0].event_id != events[1].event_id
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("tracked", [True, False])
+def test_old_parser_version_keeps_pending_event_and_resumes(tmp_path, tracked):
+    from shutil import copyfile
+    from services.migrations.runner import migrate_down
+
+    async def check():
+        async with database() as pool:
+            async with pool.acquire() as db:
+                for path in MIGRATIONS.glob("*.sql"):
+                    if int(path.name[:6]) <= 6 or path.name.startswith("000010"):
+                        copyfile(path, tmp_path / path.name.replace("000010", "000007"))
+                await migrate_up(db, tmp_path)
+                if not tracked:
+                    await db.execute("DROP TABLE schema_migrations")
+                event_id = uuid4()
+                await db.execute(
+                    """INSERT INTO vacancies
+                    (vacancy_id,source,external_id,url,title,responsibilities,pending_event_id)
+                    VALUES ('hh:1','hh','1','https://hh.ru/vacancy/1','Go','Build',$1)""",
+                    event_id,
+                )
+                await migrate_up(db, MIGRATIONS)
+                assert (
+                    await db.fetchval("SELECT event_id FROM vacancy_outbox") == event_id
+                )
+                assert await db.fetchval(
+                    "SELECT to_regclass('resume_to_user') IS NOT NULL"
+                )
+                assert not await migrate_up(db, MIGRATIONS)
+                await migrate_down(db, MIGRATIONS, "000011")
+                assert (
+                    await db.fetchval("SELECT pending_event_id FROM vacancies")
+                    == event_id
+                )
+
+    asyncio.run(check())
+
+
+def test_database_constraints_on_real_domain_tables():
+    from services.parser.infrastructure.postgres import ParserRepository
+
+    async def check():
+        async with database() as pool:
+            async with pool.acquire() as db:
+                await migrate_up(db, MIGRATIONS)
+            await ParserRepository(pool).upsert_vacancy(vacancy())
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await pool.execute(
+                    """INSERT INTO vacancies (vacancy_id,source,external_id,url,title,responsibilities)
+                        SELECT 'hh:other',source,external_id,url,title,responsibilities FROM vacancies"""
+                )
+            repo = ApplicationsRepository(pool)
+            result = await repo.create_from_match(
+                CreateApplicationRequest(
+                    telegram_id=45,
+                    candidate={"source": "hh", "vacancy_id": "1", "resume_id": "r"},
+                )
+            )
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await pool.execute(
+                    """INSERT INTO applications(application_id,user_id,source,vacancy_id,resume_id)
+                    SELECT $1,user_id,source,vacancy_id,resume_id FROM applications""",
+                    uuid4(),
+                )
+            dispatch = await repo.enqueue(result.application_id, telegram_id=45)
+            with pytest.raises(asyncpg.UniqueViolationError):
+                await pool.execute(
+                    """INSERT INTO application_attempts(dispatch_id,application_id)
+                    VALUES ($1,$2)""",
+                    dispatch,
+                    result.application_id,
+                )
+
+    asyncio.run(check())
