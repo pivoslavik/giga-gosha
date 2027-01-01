@@ -2,9 +2,10 @@ import asyncio
 from datetime import datetime, time, timezone
 from unittest.mock import AsyncMock
 
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
 from services.bot import runtime
+from services.bot.backend.applications.models import AutoApplicationsPage
 from services.bot.config import BotConfig
 from services.bot.handlers.notifications import NotificationSettingsStates
 from services.bot.handlers.settings.common import SettingsStates
@@ -44,6 +45,16 @@ def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
     )
     answer = AsyncMock()
     monkeypatch.setattr(Message, "answer", answer)
+    history = AsyncMock(
+        return_value=AutoApplicationsPage(
+            items=[], has_more=False, offset=0, page_size=10
+        )
+    )
+    monkeypatch.setattr(runtime.AutoApplicationsService, "list_confirmed_auto", history)
+    edit = AsyncMock()
+    callback_answer = AsyncMock()
+    monkeypatch.setattr(Message, "edit_text", edit)
+    monkeypatch.setattr(CallbackQuery, "answer", callback_answer)
     polling = AsyncMock()
 
     async def start_polling(dispatcher, bot, **kwargs):
@@ -68,6 +79,35 @@ def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
         await dispatcher.feed_update(bot, make_update("Мои резюме", 3))
         assert "Мои резюме" in answer.await_args.args[0]
         assert await state.get_state() is None
+
+        for update_id, text in enumerate(["Автоотклики", "/auto_applications"], 4):
+            await state.set_state(SettingsStates.waiting_for_city)
+            await dispatcher.feed_update(bot, make_update(text, update_id))
+            assert await state.get_state() is None
+            history.assert_awaited_with(TELEGRAM_ID, offset=0, page_size=10)
+            assert answer.await_args.args[0] == "Подтверждённых автооткликов пока нет"
+
+        message = make_update("История", 6).message
+        callback = CallbackQuery(
+            id="page",
+            chat_instance="chat",
+            from_user=message.from_user,
+            message=message.model_copy(
+                update={"from_user": User(id=bot.id, is_bot=True, first_name="Bot")}
+            ),
+            data="auto_applications:page:10",
+        )
+        await dispatcher.feed_update(bot, Update(update_id=6, callback_query=callback))
+        history.assert_awaited_with(TELEGRAM_ID, offset=10, page_size=10)
+        edit.assert_awaited_once()
+        callback_answer.assert_awaited_once()
+
+        invalid = callback.model_copy(
+            update={"data": "auto_applications:page:99999999999999999990"}
+        )
+        await dispatcher.feed_update(bot, Update(update_id=7, callback_query=invalid))
+        assert history.await_count == 3
+        callback_answer.assert_awaited_with("Некорректная страница.", show_alert=True)
 
     monkeypatch.setattr(runtime.Dispatcher, "start_polling", start_polling)
     asyncio.run(

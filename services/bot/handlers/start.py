@@ -14,6 +14,7 @@ def setup_start_handler(profile_service: ProfileService) -> Router:
         keyboard = ReplyKeyboardMarkup(
             keyboard=[
                 [KeyboardButton(text="Мои резюме")],
+                [KeyboardButton(text="Автоотклики")],
                 [KeyboardButton(text="Уведомления")],
             ],
             resize_keyboard=True,
@@ -23,6 +24,7 @@ def setup_start_handler(profile_service: ProfileService) -> Router:
             "Я помогу настроить поиск вакансий по твоему профилю.\n\n"
             "Для настройки используй команду /settings.\n"
             "Для управления резюме нажми «Мои резюме».\n"
+            "Для просмотра подтверждённых автооткликов нажми «Автоотклики».\n"
             "Для настройки времени уведомлений нажми «Уведомления».\n\n"
             f"ID профиля: {settings.user_id}",
             reply_markup=keyboard,

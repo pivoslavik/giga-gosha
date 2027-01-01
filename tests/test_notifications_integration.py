@@ -20,7 +20,7 @@ from services.bot.features.notifications.repository import (
     InvalidNotification,
     NotificationsRepository,
 )
-from services.migrations.runner import migrate_down, migrate_up
+from services.migrations.runner import discover_migrations, migrate_down, migrate_up
 
 MIGRATIONS = Path(__file__).resolve().parents[1] / "infra/postgres/migrations"
 DSN = os.getenv("TEST_DATABASE_URL")
@@ -82,7 +82,12 @@ def test_upgrade_preserves_partial_delivery_and_sent_event_ids():
             pending["payload"]["data"]["cover_letter"] = "a" * 4100
             sent = action_event(app_id)
             async with pool.acquire() as db:
-                await migrate_down(db, MIGRATIONS, "000012")
+                versions = [
+                    m.version for m in discover_migrations(MIGRATIONS)
+                    if m.version >= "000012"
+                ]
+                for version in reversed(versions):
+                    await migrate_down(db, MIGRATIONS, version)
                 await db.execute(
                     """INSERT INTO applications
                     (application_id,user_id,source,vacancy_id,resume_id,status)
@@ -98,7 +103,7 @@ def test_upgrade_preserves_partial_delivery_and_sent_event_ids():
                     UUID(sent["eventId"]),
                     json.dumps(sent),
                 )
-                assert await migrate_up(db, MIGRATIONS) == ["000012"]
+                assert await migrate_up(db, MIGRATIONS) == versions
             repo = NotificationsRepository(pool)
             await service.accept_message(repo, json.dumps(sent).encode())
             bot = AsyncMock()
