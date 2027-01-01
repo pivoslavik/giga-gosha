@@ -1,17 +1,174 @@
-from collections.abc import AsyncIterator
-from datetime import datetime
-from typing import Protocol
+from __future__ import annotations
 
+import asyncio
+import json
+import logging
+from abc import ABC, abstractmethod
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from aiohttp import ClientSession
+from bs4 import BeautifulSoup
+
+from packages.contracts.profile import SCHEDULES, Schedule
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy
+from services.parser.config import ParserConfig
+
+logger = logging.getLogger(__name__)
+Listing = dict[str, Any]
+SelectDetails = Callable[[list[Listing]], Awaitable[list[Listing]]]
 
 
-class VacancyParser(Protocol):
+def parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, dict):
+        value = value.get("$") or value.get("@timestamp")
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, timezone.utc)
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return (
+        parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    ).astimezone(timezone.utc)
+
+
+def schedule_code(value: str | None) -> Schedule | None:
+    # Employment (full_time/part_time) is distinct from the daily schedule.
+    value = (value or "").strip().casefold().removeprefix("график:").strip()
+    for code, label in SCHEDULES.items():
+        if value in (code.value.casefold(), label.casefold()):
+            return code
+    return {
+        "5/2": Schedule.FULL_DAY,
+        "five_on_two_off": Schedule.FULL_DAY,
+        "2/2": Schedule.SHIFT,
+        "two_on_two_off": Schedule.SHIFT,
+        "вахтовый метод": Schedule.FLY_IN_FLY_OUT,
+    }.get(value)
+
+
+def job_posting(soup: BeautifulSoup) -> dict[str, Any]:
+    for script in soup.select('script[type="application/ld+json"]'):
+        try:
+            data = json.loads(script.string or script.get_text())
+        except (TypeError, json.JSONDecodeError):
+            continue
+        candidates = data if isinstance(data, list) else [data]
+        for item in candidates:
+            if not isinstance(item, dict):
+                continue
+            graph = item.get("@graph")
+            for candidate in [item, *(graph if isinstance(graph, list) else [])]:
+                if not isinstance(candidate, dict):
+                    continue
+                kind = candidate.get("@type")
+                types = kind if isinstance(kind, list) else [kind]
+                if any(
+                    str(t).rsplit("/", 1)[-1].rsplit("#", 1)[-1] == "JobPosting"
+                    for t in types
+                ):
+                    return candidate
+    return {}
+
+
+class VacancyParser(ABC):
     source: PlatformSource
 
-    def iter_vacancies(
+    def __init__(
+        self,
+        session: ClientSession,
+        config: ParserConfig,
+        request_semaphore: asyncio.Semaphore | None = None,
+    ) -> None:
+        self.session = session
+        self.config = config
+        self._request_semaphore = request_semaphore or asyncio.Semaphore(
+            config.max_concurrent_requests
+        )
+
+    async def iter_vacancies(
         self,
         published_from: datetime,
         page_size: int,
         max_pages: int,
-    ) -> AsyncIterator[Vacancy]: ...
+        *,
+        select_details: SelectDetails | None = None,
+    ) -> AsyncIterator[Vacancy]:
+        seen: set[str] = set()
+        attempted = succeeded = 0
+        async for page in self._pages(published_from, page_size, max_pages):
+            candidates = []
+            for item in page:
+                key = item["external_id"]
+                if key in seen:
+                    continue
+                if (
+                    item["published_at"] is not None
+                    and item["published_at"] < published_from
+                ):
+                    continue
+                seen.add(key)
+                candidates.append(item)
+            if candidates and select_details:
+                candidates = await select_details(candidates)
+            attempted += len(candidates)
+            results = await asyncio.gather(
+                *(self._fetch_details(item) for item in candidates),
+                return_exceptions=True,
+            )
+            for item, result in zip(candidates, results, strict=True):
+                if isinstance(result, asyncio.CancelledError):
+                    raise result
+                if isinstance(result, Exception):
+                    logger.warning(
+                        "Skipping %s:%s: %s",
+                        self.source.value,
+                        item["external_id"],
+                        result,
+                    )
+                    continue
+                if result.published_at is None:
+                    logger.warning("Missing publication date for %s", result.vacancy_id)
+                    continue
+                succeeded += 1
+                if result.published_at >= published_from:
+                    yield result
+        if attempted and not succeeded:
+            raise RuntimeError(
+                f"All {attempted} {self.source.value} vacancy cards failed"
+            )
+
+    @abstractmethod
+    def _pages(
+        self, published_from: datetime, page_size: int, max_pages: int
+    ) -> AsyncIterator[list[Listing]]: ...
+
+    @abstractmethod
+    async def _fetch_details(self, item: Listing) -> Vacancy: ...
+
+    async def _get_html(
+        self, url: str, *, params: list[tuple[str, str]] | None = None
+    ) -> str:
+        async with self._request_semaphore:
+            async with self.session.get(
+                url, params=params, headers={"User-Agent": self.config.http_user_agent}
+            ) as response:
+                response.raise_for_status()
+                html = await response.text()
+        lowered = html.casefold()
+        if (
+            "доступ ограничен" in lowered
+            or "проверка браузера" in lowered
+            or (
+                "captcha" in lowered
+                and "vacancy" not in lowered
+                and "jobposting" not in lowered
+            )
+        ):
+            raise RuntimeError(f"{self.source.value} returned an access-check page")
+        return html

@@ -1,323 +1,220 @@
 from __future__ import annotations
 
-import asyncio
-import logging
+import json
 import re
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
-from aiohttp import ClientSession
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup
 
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy
-from services.parser.config import ParserConfig
+from .base import Listing, VacancyParser, job_posting, parse_datetime, schedule_code
 
-logger = logging.getLogger(__name__)
-VACANCY_ID_PATTERN = re.compile(r"/vacancy/(\d+)(?:[/?#]|$)")
+MOSCOW = timezone(timedelta(hours=3))
+VACANCY_PATH = re.compile(r"/vacancy/([0-9]+)/?")
 
 
-class HHParser:
-    """Read hh.ru listing and detail pages as HTML, never via the HH API."""
+class HHParser(VacancyParser):
+    """Read the search state embedded in hh.ru HTML and visit canonical cards."""
 
     source = PlatformSource.HH
 
-    def __init__(
-        self,
-        session: ClientSession,
-        config: ParserConfig,
-        request_semaphore: asyncio.Semaphore | None = None,
-    ) -> None:
-        self.session = session
-        self.config = config
-        self._request_semaphore = (
-            request_semaphore
-            if request_semaphore is not None
-            else asyncio.Semaphore(config.max_concurrent_requests)
-        )
-
-    async def iter_vacancies(
-        self,
-        published_from: datetime,
-        page_size: int,
-        max_pages: int,
-    ) -> AsyncIterator[Vacancy]:
-        """Yield every vacancy in the rolling window, including known vacancies.
-
-        The repository decides whether an item is new or a changed revision.
-        Keeping that decision out of the parser is important: a known vacancy
-        must still have its detail page re-read so edits can be detected.
-        """
-        seen_external_ids: set[str] = set()
-        for page in range(max_pages):
-            html = await self._get_html(
-                self.config.hh_search_url,
-                params=self._search_params(page, page_size),
-            )
-            listings = self._parse_listing_page(html)
-            if not listings:
-                if self._is_empty_results(html):
-                    break
-                raise RuntimeError(
-                    "hh.ru search HTML did not contain recognizable vacancy cards "
-                    f"on page {page + 1}"
-                )
-
-            in_window: list[dict[str, Any]] = []
-            page_items: list[dict[str, Any]] = []
-            old_items = 0
-            for item in listings:
-                external_id = item["external_id"]
-                if external_id in seen_external_ids:
-                    continue
-                seen_external_ids.add(external_id)
-                page_items.append(item)
-                published_at = item["published_at"]
-                if published_at is not None and published_at < published_from:
-                    old_items += 1
-                    continue
-                in_window.append(item)
-
-            if not in_window:
-                if page_items and old_items == len(page_items):
-                    break
-                if not page_items:
-                    continue
-
-            # gather() schedules the page's detail requests concurrently;
-            # the shared semaphore limits actual in-flight HTTP requests.
-            results = await asyncio.gather(
-                *(self._fetch_details(item) for item in in_window),
-                return_exceptions=True,
-            )
-            for item, result in zip(in_window, results, strict=True):
-                if isinstance(result, asyncio.CancelledError):
-                    raise result
-                if isinstance(result, Exception):
-                    logger.warning(
-                        "Skipping hh vacancy %s because its detail page failed: %s",
-                        item["external_id"],
-                        result,
-                    )
-                    continue
-                yield result
-
-    def _search_params(self, page: int, page_size: int) -> list[tuple[str, str]]:
-        """Use the site's IT role filters; deliberately do not invent keywords."""
-        params = [
-            ("search_field", "name"),
-            ("search_field", "company_name"),
-            ("search_field", "description"),
-            ("items_on_page", str(min(page_size, 100))),
-            ("page", str(page)),
-            ("order_by", "publication_time"),
-        ]
-        params.extend(
-            ("professional_role", str(role_id))
-            for role_id in self.config.hh_professional_role_ids
-        )
-        return params
-
-    async def _get_html(
-        self, url: str, *, params: list[tuple[str, str]] | None = None
-    ) -> str:
-        async with self._request_semaphore:
-            async with self.session.get(
-                url,
-                params=params,
-                headers={"User-Agent": self.config.http_user_agent},
-            ) as response:
-                response.raise_for_status()
-                html = await response.text()
-
-        lowered = html.casefold()
-        if "доступ ограничен" in lowered or (
-            "captcha" in lowered and "vacancy" not in lowered
+    async def _pages(
+        self, published_from: datetime, page_size: int, max_pages: int
+    ) -> AsyncIterator[list[Listing]]:
+        first = published_from.astimezone(MOSCOW).date()
+        last = datetime.now(MOSCOW).date()
+        async for page in self._range(
+            first, last, self.config.hh_professional_role_ids, page_size, max_pages
         ):
-            raise RuntimeError("hh.ru returned an access-check page")
-        return html
+            yield page
 
-    def _parse_listing_page(self, html: str) -> list[dict[str, Any]]:
+    async def _range(
+        self, first: date, last: date, roles: list[int], page_size: int, max_pages: int
+    ) -> AsyncIterator[list[Listing]]:
+        page = 0
+        while page < max_pages:
+            params = [
+                ("search_field", "name"),
+                ("search_field", "company_name"),
+                ("search_field", "description"),
+                ("items_on_page", str(page_size)),
+                ("page", str(page)),
+                ("order_by", "publication_time"),
+                ("date_from", first.strftime("%d.%m.%Y")),
+                ("date_to", last.strftime("%d.%m.%Y")),
+                *(("professional_role", str(role)) for role in roles),
+            ]
+            html = await self._get_html(self.config.hh_search_url, params=params)
+            items, paging, total = self._parse_page(html)
+            if not items:
+                return
+            yield items
+            following = paging.get("next") or {}
+            # hh includes promoted cards outside the date window. Its count
+            # and paging limit refer to regular results only.
+            last_page = (paging.get("lastPage") or {}).get("page")
+            limit = (
+                min(max_pages, last_page + 1)
+                if isinstance(last_page, int)
+                else max_pages
+            )
+            if total > limit * page_size:
+                break
+            if following.get("disabled"):
+                if total <= (page + 1) * page_size:
+                    return
+                break
+            next_page = following.get("page", page + 1)
+            if next_page <= page:
+                raise RuntimeError("hh pagination did not advance")
+            page = next_page
+        # The site caps deep searches. Split on inclusive Moscow calendar
+        # dates first, and by role if a single day still hits that cap.
+        if first < last:
+            mid = first + (last - first) // 2
+            parts = [(mid + timedelta(days=1), last, roles), (first, mid, roles)]
+        elif len(roles) > 1:
+            half = len(roles) // 2
+            parts = [(first, last, roles[:half]), (first, last, roles[half:])]
+        else:
+            raise RuntimeError(f"Incomplete hh results for {first}, role {roles[0]}")
+        for start, end, subset in parts:
+            async for group in self._range(start, end, subset, page_size, max_pages):
+                yield group
+
+    def _parse_page(self, html: str) -> tuple[list[Listing], dict[str, Any], int]:
         soup = BeautifulSoup(html, "html.parser")
-        cards: list[Tag] = []
-        selectors = (
-            '[data-qa="vacancy-serp__vacancy"]',
-            '[data-qa="vacancy-serp__vacancy_active"]',
-            '[data-qa="serp-item"]',
-            "div.serp-item",
-        )
-        for selector in selectors:
-            cards.extend(soup.select(selector))
+        template = soup.select_one("template#HH-Lux-InitialState")
+        if template is not None:
+            state = json.loads(template.string or template.decode_contents())
+            result = state.get("vacancySearchResult") or {}
+            rows = result.get("vacancies")
+            if not isinstance(rows, list):
+                raise RuntimeError("Unrecognized hh search state")
+            total = int(result.get("totalResults") or 0)
+            if not rows and total:
+                raise RuntimeError("Empty hh page with non-empty results")
+            items = [self._listing(row) for row in rows]
+            return items, result.get("paging") or {"next": {"disabled": True}}, total
 
-        if not cards:
-            cards = self._cards_from_title_links(soup)
-
-        parsed: dict[str, dict[str, Any]] = {}
-        for card in cards:
-            link = card.select_one(
-                'a[data-qa="serp-item__title"], '
-                'a[data-qa="vacancy-serp__vacancy-title"], '
-                'h2 a[href*="/vacancy/"]'
-            )
-            if link is None:
-                link = next(
-                    (
-                        anchor
-                        for anchor in card.select('a[href*="/vacancy/"]')
-                        if anchor.get_text(" ", strip=True)
-                    ),
-                    None,
-                )
-            if link is None:
-                continue
-
-            href = str(link.get("href") or "")
-            match = VACANCY_ID_PATTERN.search(urlparse(href).path)
-            title = link.get_text(" ", strip=True)
-            if match is None or not title:
-                continue
-
-            external_id = match.group(1)
-            city_node = card.select_one(
-                '[data-qa="vacancy-serp__vacancy-address"], '
-                '[data-qa*="vacancy-view-location"], [data-qa*="address"]'
-            )
-            time_node = card.find("time")
-            parsed[external_id] = {
-                "external_id": external_id,
-                "url": urljoin(self.config.hh_base_url.rstrip("/") + "/", href),
-                "title": title,
-                "city": city_node.get_text(" ", strip=True) if city_node else None,
-                "published_at": self._parse_datetime(
-                    time_node.get("datetime") if time_node else None
-                ),
-                "work_format": self._work_format(card.get_text(" ", strip=True)),
-                "schedule": self._schedule(card.get_text(" ", strip=True)),
-            }
-        return list(parsed.values())
-
-    @staticmethod
-    def _cards_from_title_links(soup: BeautifulSoup) -> list[Tag]:
-        cards_by_id: dict[int, Tag] = {}
+        # Older server-rendered search pages have no embedded state.
+        items = []
         for link in soup.select('a[href*="/vacancy/"]'):
-            if not link.get_text(" ", strip=True):
+            match = VACANCY_PATH.fullmatch(urlparse(link["href"]).path)
+            title = link.get_text(" ", strip=True)
+            if not match or not title:
                 continue
-            parent = link
-            for _ in range(8):
-                if parent.parent is None:
-                    break
-                parent = parent.parent
-                if not isinstance(parent, Tag):
-                    break
-                if parent.name in {"article", "li"} or parent.has_attr("data-qa"):
-                    cards_by_id[id(parent)] = parent
-                    break
-        return list(cards_by_id.values())
-
-    @staticmethod
-    def _is_empty_results(html: str) -> bool:
-        text = BeautifulSoup(html, "html.parser").get_text(" ", strip=True).casefold()
-        return any(
-            marker in text
+            card = (
+                link.find_parent(
+                    attrs={"data-qa": re.compile("^(vacancy-serp__vacancy|serp-item)")}
+                )
+                or link.parent
+            )
+            city = card.select_one('[data-qa="vacancy-serp__vacancy-address"]')
+            time = card.find("time")
+            items.append(
+                self._listing(
+                    {
+                        "vacancyId": match.group(1),
+                        "name": title,
+                        "area": {
+                            "name": city.get_text(" ", strip=True) if city else None
+                        },
+                        "publicationTime": time.get("datetime") if time else None,
+                    }
+                )
+            )
+        if not items and not any(
+            marker in soup.get_text(" ", strip=True).casefold()
             for marker in (
                 "ничего не найдено",
                 "вакансий не найдено",
                 "нет подходящих вакансий",
             )
+        ):
+            raise RuntimeError(
+                "hh.ru search HTML did not contain recognizable vacancy cards"
+            )
+        return (
+            items,
+            {"next": {"disabled": not soup.select_one('[data-qa="pager-next"]')}},
+            0,
         )
 
-    async def _fetch_details(self, item: dict[str, Any]) -> Vacancy:
-        html = await self._get_html(item["url"])
-        soup = BeautifulSoup(html, "html.parser")
-        description = soup.select_one('[data-qa="vacancy-description"]')
-        if description is None:
-            description = soup.select_one(".vacancy-description")
-        responsibilities = (
-            description.get_text("\n", strip=True) if description is not None else ""
-        )
-        if not responsibilities:
-            raise ValueError(
-                "hh.ru vacancy detail page does not contain responsibilities"
-            )
-
-        title_node = soup.select_one('h1[data-qa="vacancy-title"]')
-        city_node = soup.select_one(
-            '[data-qa="vacancy-view-location"], ' '[data-qa*="vacancy-view-location"]'
-        )
-        schedule_node = soup.select_one(
-            '[data-qa="vacancy-view-employment-mode"], '
-            '[data-qa="vacancy-view-schedule"]'
-        )
-        work_text = " ".join(
-            node.get_text(" ", strip=True)
-            for node in soup.select(
-                '[data-qa*="vacancy-view-work-location"], '
-                '[data-qa*="vacancy-view-work-format"], '
-                '[data-qa*="vacancy-view-employment-mode"]'
-            )
-        )
-        enriched = {
-            **item,
-            "title": (
-                title_node.get_text(" ", strip=True) if title_node else item["title"]
-            ),
-            "city": city_node.get_text(" ", strip=True) if city_node else item["city"],
-            "work_format": self._work_format(work_text) or item["work_format"],
-            "schedule": (
-                schedule_node.get_text(" ", strip=True)
-                if schedule_node is not None
-                else item["schedule"]
-            ),
+    def _listing(self, row: dict[str, Any]) -> Listing:
+        key = str(row["vacancyId"])
+        if not key.isascii() or not key.isdecimal():
+            raise ValueError("Invalid hh vacancy ID")
+        formats = self._values(row, "workFormats")
+        days = self._values(row, "workScheduleByDays")
+        schedule = schedule_code(row.get("@workSchedule"))
+        if not schedule and len(days) == 1:
+            schedule = schedule_code(days[0])
+        return {
+            "external_id": key,
+            "url": f"{self.config.hh_base_url.rstrip('/')}/vacancy/{key}",
+            "title": row["name"],
+            "city": (row.get("area") or {}).get("name"),
+            "published_at": parse_datetime(row.get("publicationTime")),
+            "changed_at": parse_datetime(row.get("lastChangeTime")),
+            "work_format": self._work_format(" ".join(formats)),
+            "schedule": schedule,
         }
-        return self._to_vacancy(enriched, responsibilities)
-
-    def _to_vacancy(self, item: dict[str, Any], responsibilities: str) -> Vacancy:
-        external_id = str(item["external_id"])
-        return Vacancy(
-            vacancyId=f"hh:{external_id}",
-            source=PlatformSource.HH,
-            externalId=external_id,
-            url=item["url"],
-            title=item["title"],
-            responsibilities=responsibilities,
-            publishedAt=item["published_at"],
-            city=item["city"],
-            workFormat=item["work_format"],
-            schedule=item["schedule"],
-        )
 
     @staticmethod
-    def _parse_datetime(value: Any) -> datetime | None:
-        if not value:
-            return None
-        try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc)
+    def _values(row: dict[str, Any], field: str) -> list[str]:
+        values = []
+        for group in row.get(field) or []:
+            if isinstance(group, str):
+                values.append(group)
+            elif isinstance(group, dict):
+                values.extend(group.get(field + "Element") or [])
+        return values
 
     @staticmethod
     def _work_format(value: str) -> str | None:
-        normalized = value.casefold().replace("ё", "е")
-        if "гибрид" in normalized or "hybrid" in normalized:
-            return "hybrid"
-        if "удален" in normalized or "remote" in normalized:
-            return "remote"
-        if "офис" in normalized or "на месте" in normalized:
-            return "office"
+        text = " ".join(value.casefold().replace("ё", "е").split())
+        for code, markers in (
+            ("hybrid", ("гибрид", "hybrid")),
+            ("remote", ("удален", "remote")),
+            ("office", ("офис", "на месте", "on_site")),
+        ):
+            if any(marker in text for marker in markers):
+                return code
         return None
 
-    @staticmethod
-    def _schedule(value: str) -> str | None:
-        normalized = value.casefold().replace("ё", "е")
-        markers = (
-            "полный день",
-            "частичная занятость",
-            "сменный график",
-            "гибкий график",
+    async def _fetch_details(self, item: Listing) -> Vacancy:
+        soup = BeautifulSoup(await self._get_html(item["url"]), "html.parser")
+        description = soup.select_one(
+            '[data-qa="vacancy-description"], .vacancy-description'
         )
-        return next((marker for marker in markers if marker in normalized), None)
+        if not description:
+            raise ValueError("Missing hh vacancy description")
+
+        def text(selector: str) -> str:
+            node = soup.select_one(selector)
+            return node.get_text(" ", strip=True) if node else ""
+
+        work = text(
+            '[data-qa="work-formats-text"], [data-qa*="vacancy-view-work-format"], [data-qa*="vacancy-view-work-location"]'
+        )
+        schedule = text(
+            '[data-qa="work-schedule-by-days-text"], [data-qa="vacancy-view-schedule"], [data-qa="vacancy-view-employment-mode"]'
+        )
+        return Vacancy(
+            vacancyId=f"hh:{item['external_id']}",
+            source=self.source,
+            externalId=item["external_id"],
+            url=item["url"],
+            title=text('h1[data-qa="vacancy-title"]') or item["title"],
+            responsibilities=description.get_text("\n", strip=True),
+            publishedAt=item["published_at"]
+            or parse_datetime(job_posting(soup).get("datePosted")),
+            city=item["city"] or text('[data-qa*="vacancy-view-location"]') or None,
+            workFormat=item["work_format"] or self._work_format(work),
+            schedule=item["schedule"] or schedule_code(schedule),
+        )

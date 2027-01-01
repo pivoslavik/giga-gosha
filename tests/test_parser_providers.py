@@ -201,7 +201,8 @@ def test_hh_does_not_return_partial_vacancy_if_detail_page_is_incomplete():
             )
         ]
 
-    assert asyncio.run(collect()) == []
+    with pytest.raises(RuntimeError, match="All 1 hh vacancy cards failed"):
+        asyncio.run(collect())
 
 
 def test_habr_reads_frontend_api_and_loads_vacancy_cards_concurrently():
