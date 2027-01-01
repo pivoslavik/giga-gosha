@@ -1,12 +1,11 @@
 import asyncio
 import logging
 
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from aiokafka.errors import TopicAlreadyExistsError
+from aiokafka import AIOKafkaProducer
 from aiokafka.structs import ConsumerRecord, TopicPartition
 from pydantic import ValidationError
 
+from packages import kafka
 from packages.applications.models import DispatchCommand
 from packages.applications.repository import ApplicationsRepository
 
@@ -16,28 +15,16 @@ logger = logging.getLogger(__name__)
 
 
 async def ensure_topics(config: DispatchConfig) -> None:
-    admin = AIOKafkaAdminClient(bootstrap_servers=config.brokers)
-    try:
-        await admin.start()
-        for name in (
+    await kafka.ensure_topics(
+        config.brokers,
+        [
             config.applications_topic,
             config.applications_dlq_topic,
             config.notifications_topic,
-        ):
-            try:
-                await admin.create_topics(
-                    [
-                        NewTopic(
-                            name=name,
-                            num_partitions=config.applications_partitions,
-                            replication_factor=config.applications_replication_factor,
-                        )
-                    ]
-                )
-            except TopicAlreadyExistsError:
-                pass
-    finally:
-        await admin.close()
+        ],
+        config.applications_partitions,
+        config.applications_replication_factor,
+    )
 
 
 async def publish_outbox(
@@ -72,12 +59,8 @@ async def consume_commands(
     producer: AIOKafkaProducer,
     config: DispatchConfig,
 ) -> None:
-    consumer = AIOKafkaConsumer(
-        config.applications_topic,
-        bootstrap_servers=config.brokers,
-        group_id=config.applications_group,
-        enable_auto_commit=False,
-        auto_offset_reset="earliest",
+    consumer = kafka.consumer(
+        config.brokers, config.applications_topic, config.applications_group
     )
     try:
         await consumer.start()

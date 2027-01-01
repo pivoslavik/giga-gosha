@@ -1,16 +1,13 @@
-from typing import Any, Protocol
-from uuid import UUID
+from typing import Protocol
 
 from aiohttp import ClientSession, ClientTimeout
-from pydantic import Field, model_validator
 
+from packages.applications.letters import CoverLetterRequest, CoverLetterResponse
 from packages.applications.models import (
     Application,
     ApplicationAction,
     AttemptStatus,
-    Model,
     PlatformResult,
-    UserQuestion,
 )
 from packages.platforms import PlatformSource
 
@@ -26,31 +23,6 @@ def vacancy_url(application: Application) -> str:
         PlatformSource.HABR: "https://career.habr.com/vacancies/",
     }[application.source]
     return base + identifier
-
-
-class CoverLetterResponse(Model):
-    cover_letter: str | None = Field(alias="coverLetter", min_length=1)
-    questions: list[UserQuestion] = Field(alias="questionsForUser")
-
-    @model_validator(mode="after")
-    def validate_content(self):
-        if self.cover_letter is not None and not self.cover_letter.strip():
-            raise ValueError("Cover letter must not be blank")
-        if (self.cover_letter is None) != bool(self.questions):
-            raise ValueError("Expected either a cover letter or questions")
-        if len({q.question_id for q in self.questions}) != len(self.questions):
-            raise ValueError("Question IDs must be unique")
-        return self
-
-
-class CoverLetterRequest(Model):
-    application_id: UUID = Field(alias="applicationId")
-    user_id: str = Field(alias="userId", min_length=1)
-    vacancy_id: str = Field(alias="vacancyId", min_length=1)
-    vacancy_revision: int = Field(alias="vacancyRevision", gt=0)
-    resume_id: str = Field(alias="resumeId", min_length=1)
-    employer_questions: list[dict[str, Any]] = Field(alias="employerQuestions")
-    answers: dict[str, Any]
 
 
 class CoverLetters(Protocol):
@@ -91,7 +63,6 @@ class ApplicationPreparation:
         self._letters = letters
 
     async def cover_letter(self, application: Application) -> str:
-        # A supplied letter can be used in a demo before the ML service exists.
         if application.cover_letter and application.cover_letter.strip():
             return application.cover_letter
         if self._letters is None:

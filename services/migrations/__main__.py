@@ -3,7 +3,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from packages.runtime.db.config import DatabaseConfig
+from packages.db import DatabaseConfig
 from .runner import run_migrations
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

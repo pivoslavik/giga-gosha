@@ -5,10 +5,12 @@ from aiohttp import ClientSession, web
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
-from packages.runtime.db.config import DatabaseConfig
-from packages.runtime.db.db import add_new_connection
+from packages import kafka
+from packages.db import DatabaseConfig, add_new_connection
+from packages.matching.config import MatchingConfig
 from services.bot.backend.applications.repository import AutoApplicationsRepository
 from services.bot.backend.applications.service import AutoApplicationsService
+from services.bot.backend.matching.service import run_matching
 from services.bot.backend.profile.repository import ProfileRepository
 from services.bot.backend.profile.service import ProfileService
 from services.bot.backend.resumes.repository import ResumeRepository
@@ -80,6 +82,14 @@ async def run(config) -> None:
                 setup_resumes_handler(profile_service, resume_service)
             )
             tasks.append(asyncio.create_task(Notifications(bot, client).run()))
+
+            if config.matching_enabled:
+                matching_config = MatchingConfig()
+                tasks.append(
+                    asyncio.create_task(
+                        kafka.supervise(lambda: run_matching(pool, matching_config))
+                    )
+                )
 
             if config.kafka_notifications_enabled:
                 tasks.extend(
