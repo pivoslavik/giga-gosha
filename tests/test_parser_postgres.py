@@ -364,6 +364,7 @@ def test_old_parser_version_keeps_pending_event_and_resumes(tmp_path, tracked):
                     "SELECT to_regclass('resume_to_user') IS NOT NULL"
                 )
                 assert not await migrate_up(db, MIGRATIONS)
+                await migrate_down(db, MIGRATIONS, "000012")
                 await migrate_down(db, MIGRATIONS, "000011")
                 assert (
                     await db.fetchval("SELECT pending_event_id FROM vacancies")

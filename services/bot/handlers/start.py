@@ -12,14 +12,18 @@ def setup_start_handler(profile_service: ProfileService) -> Router:
     async def start_handler(message: Message) -> None:
         settings = await profile_service.register_user(message.from_user.id)
         keyboard = ReplyKeyboardMarkup(
-            keyboard=[[KeyboardButton(text="Мои резюме")]],
+            keyboard=[
+                [KeyboardButton(text="Мои резюме")],
+                [KeyboardButton(text="Уведомления")],
+            ],
             resize_keyboard=True,
         )
         await message.answer(
             "Привет! Я Giga Gosha — бот для подбора вакансий.\n\n"
             "Я помогу настроить поиск вакансий по твоему профилю.\n\n"
             "Для настройки используй команду /settings.\n"
-            "Для управления резюме нажми «Мои резюме».\n\n"
+            "Для управления резюме нажми «Мои резюме».\n"
+            "Для настройки времени уведомлений нажми «Уведомления».\n\n"
             f"ID профиля: {settings.user_id}",
             reply_markup=keyboard,
         )

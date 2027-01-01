@@ -11,3 +11,4 @@ class BotConfig(BaseSettings):
     health_port: int = 8080
     kafka_notifications_enabled: bool = False
     notifications_group: str = "bot.application-notifications.v1"
+    notifications_dlq_topic: str = "notifications.invalid.v1"

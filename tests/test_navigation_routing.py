@@ -1,0 +1,77 @@
+import asyncio
+from datetime import datetime, time, timezone
+from unittest.mock import AsyncMock
+
+from aiogram.types import Chat, Message, Update, User
+
+from services.bot import runtime
+from services.bot.config import BotConfig
+from services.bot.handlers.notifications import NotificationSettingsStates
+from services.bot.handlers.settings.common import SettingsStates
+
+TELEGRAM_ID = 777
+
+
+def make_update(text: str, update_id: int) -> Update:
+    return Update(
+        update_id=update_id,
+        message=Message(
+            message_id=update_id,
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=TELEGRAM_ID, type="private"),
+            from_user=User(id=TELEGRAM_ID, is_bot=False, first_name="Test"),
+            text=text,
+        ),
+    )
+
+
+def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
+    pool = AsyncMock()
+    monkeypatch.setattr(runtime, "DatabaseConfig", lambda: None)
+    monkeypatch.setattr(runtime, "add_new_connection", AsyncMock(return_value=pool))
+    monkeypatch.setattr(runtime.web.TCPSite, "start", AsyncMock())
+    monkeypatch.setattr(runtime.Notifications, "run", AsyncMock())
+    monkeypatch.setattr(
+        runtime.ProfileService, "get_user_id", AsyncMock(return_value=1)
+    )
+    monkeypatch.setattr(
+        runtime.ResumeService, "list_for_user", AsyncMock(return_value=[])
+    )
+    monkeypatch.setattr(
+        runtime.NotificationsRepository,
+        "get_settings",
+        AsyncMock(return_value=(time(9), time(19))),
+    )
+    answer = AsyncMock()
+    monkeypatch.setattr(Message, "answer", answer)
+    polling = AsyncMock()
+
+    async def start_polling(dispatcher, bot, **kwargs):
+        await polling()
+        state = dispatcher.fsm.get_context(
+            bot=bot, chat_id=TELEGRAM_ID, user_id=TELEGRAM_ID
+        )
+        await state.set_state(SettingsStates.waiting_for_city)
+        await state.update_data(user_id=1)
+        await dispatcher.feed_update(bot, make_update("Уведомления", 1))
+        assert "Настройки уведомлений" in answer.await_args.args[0]
+        assert await state.get_state() is None
+        assert await state.get_data() == {}
+
+        await state.set_state(NotificationSettingsStates.waiting_for_start)
+        await dispatcher.feed_update(bot, make_update("   ", 2))
+        assert "Неверный формат" in answer.await_args.args[0]
+        assert (
+            await state.get_state()
+            == NotificationSettingsStates.waiting_for_start.state
+        )
+        await dispatcher.feed_update(bot, make_update("Мои резюме", 3))
+        assert "Мои резюме" in answer.await_args.args[0]
+        assert await state.get_state() is None
+
+    monkeypatch.setattr(runtime.Dispatcher, "start_polling", start_polling)
+    asyncio.run(
+        runtime.run(BotConfig(token="123456:fake", kafka_notifications_enabled=False))
+    )
+    polling.assert_awaited_once()
+    pool.close.assert_awaited_once()

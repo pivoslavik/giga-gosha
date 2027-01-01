@@ -127,6 +127,7 @@ services:
       KAFKA_BROKERS: kafka:9092
       KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-notifications.requested}
       BOT_KAFKA_NOTIFICATIONS_ENABLED: ${BOT_KAFKA_NOTIFICATIONS_ENABLED:-false}
+      BOT_NOTIFICATIONS_DLQ_TOPIC: ${KAFKA_NOTIFICATIONS_DLQ_TOPIC:-notifications.invalid.v1}
       BOT_HEALTH_PORT: '8080'
     depends_on:
       integration:
