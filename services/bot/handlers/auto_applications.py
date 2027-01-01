@@ -18,7 +18,7 @@ def setup_auto_applications_handler(
     async def show(
         message: Message,
         *,
-        telegram_id: int | None = None,
+        telegram_id: int,
         offset: int = 0,
         edit: bool = False,
     ) -> None:
@@ -26,9 +26,8 @@ def setup_auto_applications_handler(
             await message.answer("Откройте бота в личном чате.")
             return
 
-        owner_telegram_id = telegram_id or message.from_user.id
         page = await service.list_confirmed_auto(
-            owner_telegram_id,
+            telegram_id,
             offset=offset,
             page_size=PAGE_SIZE,
         )
@@ -49,19 +48,20 @@ def setup_auto_applications_handler(
     @router.message(F.text == "Автоотклики")
     @router.message(Command("auto_applications"))
     async def open_auto_applications(message: Message) -> None:
-        await show(message)
+        if message.from_user is not None:
+            await show(message, telegram_id=message.from_user.id)
 
     @router.callback_query(F.data.startswith("auto_applications:page:"))
     async def change_page(callback: CallbackQuery) -> None:
         if not isinstance(callback.message, Message):
             await callback.answer()
             return
-        try:
-            offset = int(callback.data.rsplit(":", 1)[1])
-        except (ValueError, IndexError):
+        value = callback.data.removeprefix("auto_applications:page:")
+        if not value.isascii() or not value.isdecimal():
             await callback.answer("Некорректная страница.", show_alert=True)
             return
-        if offset < 0 or offset % PAGE_SIZE:
+        offset = int(value)
+        if offset > 2**63 - 1 or offset % PAGE_SIZE:
             await callback.answer("Некорректная страница.", show_alert=True)
             return
         await show(

@@ -1,14 +1,14 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+from unittest.mock import AsyncMock
 
-from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import StateFilter
-from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
-from aiogram.types import Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
+from services.bot import runtime
+from services.bot.backend.applications.models import AutoApplicationsPage
+from services.bot.config import BotConfig
 from services.bot.handlers.notifications import NotificationSettingsStates
 from services.bot.handlers.settings.common import SettingsStates
-from services.bot.middleware import NavigationStateMiddleware
 
 TELEGRAM_ID = 777
 
@@ -26,86 +26,92 @@ def make_update(text: str, update_id: int) -> Update:
     )
 
 
-def create_dispatcher_and_routes(calls: list[str]):
-    dispatcher = Dispatcher(
-        storage=MemoryStorage(),
-        events_isolation=SimpleEventIsolation(),
+def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
+    pool = AsyncMock()
+    monkeypatch.setattr(runtime, "DatabaseConfig", lambda: None)
+    monkeypatch.setattr(runtime, "add_new_connection", AsyncMock(return_value=pool))
+    monkeypatch.setattr(runtime.web.TCPSite, "start", AsyncMock())
+    monkeypatch.setattr(runtime.Notifications, "run", AsyncMock())
+    monkeypatch.setattr(
+        runtime.ProfileService, "get_user_id", AsyncMock(return_value=1)
     )
-    dispatcher.update.outer_middleware(NavigationStateMiddleware(dispatcher.fsm))
-
-    # Match the runtime ordering: free-text settings handlers are registered
-    # before the menu/navigation handlers.
-    settings_router = Router(name="settings_input")
-
-    @settings_router.message(StateFilter(SettingsStates.waiting_for_city), F.text)
-    async def receive_city(message: Message):
-        calls.append("city_input")
-
-    notifications_router = Router(name="notifications_menu")
-
-    @notifications_router.message(F.text == "Уведомления")
-    async def open_notifications(message: Message):
-        calls.append("notifications_menu")
-
-    resumes_router = Router(name="resumes_menu")
-
-    @resumes_router.message(F.text == "Мои резюме")
-    async def open_resumes(message: Message):
-        calls.append("resumes_menu")
-
-    notification_time_router = Router(name="notification_time_input")
-
-    @notification_time_router.message(
-        StateFilter(NotificationSettingsStates.waiting_for_start),
-        F.text,
+    monkeypatch.setattr(
+        runtime.ResumeService, "list_for_user", AsyncMock(return_value=[])
     )
-    async def receive_notification_time(message: Message):
-        calls.append("notification_time_input")
+    monkeypatch.setattr(
+        runtime.NotificationsRepository,
+        "get_settings",
+        AsyncMock(return_value=(time(9), time(19))),
+    )
+    answer = AsyncMock()
+    monkeypatch.setattr(Message, "answer", answer)
+    history = AsyncMock(
+        return_value=AutoApplicationsPage(
+            items=[], has_more=False, offset=0, page_size=10
+        )
+    )
+    monkeypatch.setattr(runtime.AutoApplicationsService, "list_confirmed_auto", history)
+    edit = AsyncMock()
+    callback_answer = AsyncMock()
+    monkeypatch.setattr(Message, "edit_text", edit)
+    monkeypatch.setattr(CallbackQuery, "answer", callback_answer)
+    polling = AsyncMock()
 
-    dispatcher.include_router(settings_router)
-    dispatcher.include_router(notification_time_router)
-    dispatcher.include_router(notifications_router)
-    dispatcher.include_router(resumes_router)
-    return dispatcher
+    async def start_polling(dispatcher, bot, **kwargs):
+        await polling()
+        state = dispatcher.fsm.get_context(
+            bot=bot, chat_id=TELEGRAM_ID, user_id=TELEGRAM_ID
+        )
+        await state.set_state(SettingsStates.waiting_for_city)
+        await state.update_data(user_id=1)
+        await dispatcher.feed_update(bot, make_update("Уведомления", 1))
+        assert "Настройки уведомлений" in answer.await_args.args[0]
+        assert await state.get_state() is None
+        assert await state.get_data() == {}
 
+        await state.set_state(NotificationSettingsStates.waiting_for_start)
+        await dispatcher.feed_update(bot, make_update("   ", 2))
+        assert "Неверный формат" in answer.await_args.args[0]
+        assert (
+            await state.get_state()
+            == NotificationSettingsStates.waiting_for_start.state
+        )
+        await dispatcher.feed_update(bot, make_update("Мои резюме", 3))
+        assert "Мои резюме" in answer.await_args.args[0]
+        assert await state.get_state() is None
 
-def test_dispatcher_routes_notifications_button_before_city_input():
-    async def run():
-        calls = []
-        dispatcher = create_dispatcher_and_routes(calls)
-        bot = Bot(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
-        try:
-            state = dispatcher.fsm.get_context(
-                bot=bot,
-                chat_id=TELEGRAM_ID,
-                user_id=TELEGRAM_ID,
-            )
+        for update_id, text in enumerate(["Автоотклики", "/auto_applications"], 4):
             await state.set_state(SettingsStates.waiting_for_city)
-            await dispatcher.feed_update(bot, make_update("Уведомления", 1))
-            assert calls == ["notifications_menu"]
-        finally:
-            await dispatcher.storage.close()
-            await bot.session.close()
+            await dispatcher.feed_update(bot, make_update(text, update_id))
+            assert await state.get_state() is None
+            history.assert_awaited_with(TELEGRAM_ID, offset=0, page_size=10)
+            assert answer.await_args.args[0] == "Подтверждённых автооткликов пока нет"
 
-    asyncio.run(run())
+        message = make_update("История", 6).message
+        callback = CallbackQuery(
+            id="page",
+            chat_instance="chat",
+            from_user=message.from_user,
+            message=message.model_copy(
+                update={"from_user": User(id=bot.id, is_bot=True, first_name="Bot")}
+            ),
+            data="auto_applications:page:10",
+        )
+        await dispatcher.feed_update(bot, Update(update_id=6, callback_query=callback))
+        history.assert_awaited_with(TELEGRAM_ID, offset=10, page_size=10)
+        edit.assert_awaited_once()
+        callback_answer.assert_awaited_once()
 
+        invalid = callback.model_copy(
+            update={"data": "auto_applications:page:99999999999999999990"}
+        )
+        await dispatcher.feed_update(bot, Update(update_id=7, callback_query=invalid))
+        assert history.await_count == 3
+        callback_answer.assert_awaited_with("Некорректная страница.", show_alert=True)
 
-def test_dispatcher_routes_resumes_button_before_notification_time_input():
-    async def run():
-        calls = []
-        dispatcher = create_dispatcher_and_routes(calls)
-        bot = Bot(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
-        try:
-            state = dispatcher.fsm.get_context(
-                bot=bot,
-                chat_id=TELEGRAM_ID,
-                user_id=TELEGRAM_ID,
-            )
-            await state.set_state(NotificationSettingsStates.waiting_for_start)
-            await dispatcher.feed_update(bot, make_update("Мои резюме", 2))
-            assert calls == ["resumes_menu"]
-        finally:
-            await dispatcher.storage.close()
-            await bot.session.close()
-
-    asyncio.run(run())
+    monkeypatch.setattr(runtime.Dispatcher, "start_polling", start_polling)
+    asyncio.run(
+        runtime.run(BotConfig(token="123456:fake", kafka_notifications_enabled=False))
+    )
+    polling.assert_awaited_once()
+    pool.close.assert_awaited_once()

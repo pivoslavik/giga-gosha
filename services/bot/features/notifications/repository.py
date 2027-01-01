@@ -33,7 +33,7 @@ class NotificationsRepository:
                 ):
                     application = await conn.fetchrow(
                         """
-                        SELECT user_id, status
+                        SELECT user_id, status, duplicate_of
                         FROM applications
                         WHERE application_id = $1
                         """,
@@ -43,7 +43,10 @@ class NotificationsRepository:
                         raise InvalidNotification(
                             "Notification application owner does not match"
                         )
-                    if application["status"] != "awaiting_user":
+                    if (
+                        application["duplicate_of"] is not None
+                        or application["status"] != "awaiting_user"
+                    ):
                         return
 
                 await conn.execute(
@@ -90,34 +93,31 @@ class NotificationsRepository:
                 window_end,
             )
 
-    async def pending_candidates(self, limit: int = 100):
+    async def pending_candidates(self, limit: int = 100, *, after=None):
+        created_at, event_id = after or (None, None)
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 """
                 SELECT
-                    n.*,
-                    u.telegram_id,
+                    n.event_id, n.created_at, n.kind, n.application_id,
                     s.window_start,
                     s.window_end,
-                    a.status AS application_status
+                    a.status AS application_status, a.duplicate_of
                 FROM notifications AS n
-                JOIN users AS u ON u.id = n.user_id
                 LEFT JOIN notification_settings AS s ON s.user_id = n.user_id
-                LEFT JOIN applications AS a ON a.application_id = n.application_id
-                WHERE n.sent_at IS NULL
+                LEFT JOIN applications AS a ON a.application_id = n.application_id AND a.user_id = n.user_id
+                WHERE n.sent_at IS NULL AND n.cancelled_at IS NULL
+                  AND ($2::timestamptz IS NULL OR (n.created_at, n.event_id) > ($2, $3::uuid))
                   AND n.retry_at <= clock_timestamp()
                   AND (n.lease_until IS NULL OR n.lease_until <= clock_timestamp())
-                ORDER BY n.created_at
+                ORDER BY n.created_at, n.event_id
                 LIMIT $1
                 """,
                 limit,
+                created_at,
+                event_id,
             )
-        candidates = []
-        for row in rows:
-            candidate = dict(row)
-            candidate["data"] = json.loads(row["data"])
-            candidates.append(candidate)
-        return candidates
+        return rows
 
     async def claim(self, event_id):
         token = uuid4()
@@ -130,13 +130,13 @@ class NotificationsRepository:
                         u.telegram_id,
                         s.window_start,
                         s.window_end,
-                        a.status AS application_status
+                        a.status AS application_status, a.duplicate_of
                     FROM notifications AS n
                     JOIN users AS u ON u.id = n.user_id
                     LEFT JOIN notification_settings AS s ON s.user_id = n.user_id
-                    LEFT JOIN applications AS a ON a.application_id = n.application_id
+                    LEFT JOIN applications AS a ON a.application_id = n.application_id AND a.user_id = n.user_id
                     WHERE n.event_id = $1
-                      AND n.sent_at IS NULL
+                      AND n.sent_at IS NULL AND n.cancelled_at IS NULL
                       AND n.retry_at <= clock_timestamp()
                       AND (n.lease_until IS NULL OR n.lease_until <= clock_timestamp())
                     FOR UPDATE OF n SKIP LOCKED
@@ -159,6 +159,17 @@ class NotificationsRepository:
         result["claim_token"] = token
         result["data"] = json.loads(row["data"])
         return result
+
+    async def cancel(self, row) -> None:
+        await self.pool.execute(
+            """
+            UPDATE notifications
+            SET cancelled_at = clock_timestamp(), lease_until = NULL, claim_token = NULL
+            WHERE event_id = $1 AND claim_token = $2
+            """,
+            row["event_id"],
+            row["claim_token"],
+        )
 
     async def release(self, row) -> None:
         async with self.pool.acquire() as conn:

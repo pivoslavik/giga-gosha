@@ -2,6 +2,7 @@ import asyncio
 import json
 from datetime import datetime, time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -11,7 +12,6 @@ from services.bot.features.notifications.models import (
     NotificationEvent,
     NotificationKind,
 )
-from services.bot.features.notifications.repository import InvalidNotification
 from services.bot.features.notifications.service import (
     accept_message,
     is_inside_window,
@@ -62,9 +62,7 @@ def test_issue_contract_example_is_accepted():
     ],
 )
 def test_generic_notification_kinds_are_validated(kind):
-    event = NotificationEvent.model_validate(
-        make_event(kind.value, text="Сообщение")
-    )
+    event = NotificationEvent.model_validate(make_event(kind.value, text="Сообщение"))
     assert event.payload.kind == kind
 
 
@@ -80,7 +78,7 @@ def test_application_action_can_omit_optional_application_id():
     assert keyboard is None
 
 
-def test_application_action_with_data_renders_action_keyboard_without_app_id():
+def test_action_keyboard_requires_an_application_id():
     event = make_event(
         "application_action_required",
         data={
@@ -90,6 +88,9 @@ def test_application_action_with_data_renders_action_keyboard_without_app_id():
             "questions": [],
         },
     )
+    with pytest.raises(ValidationError, match="requires applicationId"):
+        NotificationEvent.model_validate(event)
+    event["payload"]["applicationId"] = str(uuid4())
     messages, keyboard = render_notification(event)
     assert messages
     assert keyboard.inline_keyboard[0][0].url == "https://hh.ru/vacancy/123"
@@ -140,27 +141,31 @@ def test_notification_window_handles_day_and_overnight_ranges():
     assert not is_inside_window(time(7, 0), time(23, 0), time(7, 0))
 
 
-def test_action_required_bypasses_window_but_checks_application_status():
-    now = datetime.fromisoformat("2026-12-20T03:00:00+03:00")
+@pytest.mark.parametrize("with_application", [True, False])
+def test_action_required_waits_for_window_and_checks_status(with_application):
     row = {
-        "data": make_event(
-            "application_action_required",
-            applicationId=str(uuid4()),
-            text="Нужно действие",
-        ),
+        "kind": "application_action_required",
+        "application_id": uuid4() if with_application else None,
         "application_status": "awaiting_user",
-        "window_start": time(9, 0),
-        "window_end": time(19, 0),
+        "duplicate_of": None,
+        "window_start": None,
+        "window_end": None,
     }
-    assert notification_is_eligible(row, now)
-    row["application_status"] = "sent"
-    assert not notification_is_eligible(row, now)
+    night = datetime.fromisoformat("2026-12-20T03:00:00+03:00")
+    morning = datetime.fromisoformat("2026-12-20T06:00:00+00:00")
+    assert not notification_is_eligible(row, night)
+    assert notification_is_eligible(row, morning)
+    if with_application:
+        row["application_status"] = "sent"
+        assert not notification_is_eligible(row, morning)
+        row.update(application_status="awaiting_user", duplicate_of=uuid4())
+        assert not notification_is_eligible(row, morning)
 
 
 def test_digest_waits_for_notification_window():
     now = datetime.fromisoformat("2026-12-20T03:00:00+03:00")
     row = {
-        "data": make_event("auto_apply_digest", text="За час отправлен 1 отклик"),
+        "kind": "auto_apply_digest",
         "window_start": time(9, 0),
         "window_end": time(19, 0),
     }
@@ -253,6 +258,25 @@ def test_database_failure_does_not_commit_offset_or_go_to_dlq():
                 "notifications.invalid.v1",
             )
         )
+
+
+def test_dlq_failure_leaves_invalid_message_uncommitted():
+    message = SimpleNamespace(
+        value=b"invalid",
+        key=b"42",
+        topic="notifications.requested",
+        partition=0,
+        offset=9,
+    )
+    producer, consumer = AsyncMock(), AsyncMock()
+    producer.send_and_wait.side_effect = RuntimeError("DLQ unavailable")
+    with pytest.raises(RuntimeError, match="DLQ unavailable"):
+        asyncio.run(
+            process_notification_message(
+                AsyncMock(), producer, consumer, message, "notifications.invalid.v1"
+            )
+        )
+    consumer.commit.assert_not_awaited()
 
 
 def test_long_text_is_split_with_utf16_limits():

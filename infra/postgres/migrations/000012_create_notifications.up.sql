@@ -13,6 +13,7 @@ CREATE TABLE notifications (
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     sent_at TIMESTAMPTZ,
+    cancelled_at TIMESTAMPTZ,
     next_part INTEGER NOT NULL DEFAULT 0 CHECK (next_part >= 0),
     claim_token UUID,
     lease_until TIMESTAMPTZ,
@@ -20,11 +21,10 @@ CREATE TABLE notifications (
 );
 
 CREATE INDEX idx_notifications_pending
-    ON notifications (retry_at, created_at)
-    WHERE sent_at IS NULL;
+    ON notifications (created_at, event_id)
+    WHERE sent_at IS NULL AND cancelled_at IS NULL;
 
--- Preserve pending action messages from the previous table and keep their
--- application id separately so the worker can validate status in Python.
+-- Preserve delivery progress and sent event IDs for Kafka replays.
 INSERT INTO notifications (
     event_id, user_id, kind, application_id, data,
     created_at, sent_at, next_part, claim_token, lease_until, retry_at
