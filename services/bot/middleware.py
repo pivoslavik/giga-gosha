@@ -1,4 +1,21 @@
 from aiogram import BaseMiddleware
+from aiogram.types import CallbackQuery
+
+
+class AllowlistMiddleware(BaseMiddleware):
+    def __init__(self, allowed_user_ids: frozenset[int]):
+        self.allowed_user_ids = allowed_user_ids
+
+    async def __call__(self, handler, event, data):
+        user = event.from_user
+        if not self.allowed_user_ids or (user and user.id in self.allowed_user_ids):
+            return await handler(event, data)
+
+        notice = "Бот находится в закрытом тестировании."
+        if isinstance(event, CallbackQuery):
+            await event.answer(notice, show_alert=True)
+        else:
+            await event.answer(notice)
 
 
 class NavigationStateMiddleware(BaseMiddleware):

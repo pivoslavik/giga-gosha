@@ -97,7 +97,7 @@ class HabrBrowserApplication:
                     sent_at=self.confirmed_at,
                     reason=(
                         None
-                        if self.letter_sent
+                        if self.request.cover_letter is None or self.letter_sent
                         else "cover_letter_requires_manual_attachment"
                     ),
                 )
@@ -185,6 +185,8 @@ class HabrBrowserApplication:
         for _ in range(80):
             confirmed = await self.confirmation()
             if confirmed is not None:
+                if self.request.cover_letter is None:
+                    return await self.confirmation()
                 try:
                     self.letter_sent = await self.attach_letter()
                 except Exception:

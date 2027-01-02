@@ -1,5 +1,6 @@
 import html
 
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -145,8 +146,12 @@ async def edit_message(
     keyboard: InlineKeyboardMarkup,
 ) -> None:
     if isinstance(callback.message, Message):
-        await callback.message.edit_text(
-            text,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
+        try:
+            await callback.message.edit_text(
+                text,
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+        except TelegramBadRequest as error:
+            if "message is not modified" not in error.message:
+                raise

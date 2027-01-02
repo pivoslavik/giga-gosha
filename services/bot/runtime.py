@@ -32,7 +32,7 @@ from services.bot.handlers.notifications import setup_notifications_handler
 from services.bot.handlers.resumes import setup_resumes_handler
 from services.bot.handlers.settings import setup_settings_handler
 from services.bot.handlers.start import setup_start_handler
-from services.bot.middleware import NavigationStateMiddleware
+from services.bot.middleware import AllowlistMiddleware, NavigationStateMiddleware
 
 
 async def run(config) -> None:
@@ -41,9 +41,11 @@ async def run(config) -> None:
         storage=MemoryStorage(),
         events_isolation=SimpleEventIsolation(),
     )
+    access = AllowlistMiddleware(config.allowed_user_ids)
     navigation = NavigationStateMiddleware()
-    dispatcher.message.outer_middleware(navigation)
-    dispatcher.callback_query.outer_middleware(navigation)
+    for observer in (dispatcher.message, dispatcher.callback_query):
+        observer.outer_middleware(access)
+        observer.outer_middleware(navigation)
 
     tasks = []
     pool = None
@@ -74,7 +76,9 @@ async def run(config) -> None:
             )
             if config.applications_enabled:
                 applications = ApplicationDispatchService(
-                    DispatchRepository(pool),
+                    DispatchRepository(
+                        pool, junior_dev_qa_only=config.junior_dev_qa_only
+                    ),
                     ApplicationsClient(
                         session,
                         config.integration_url,

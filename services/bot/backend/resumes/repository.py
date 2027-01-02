@@ -8,6 +8,38 @@ class ResumeRepository:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self.pool = pool
 
+    async def copy_to_empty_slot(
+        self, user_id: int, resume_id: str, target: PlatformSource
+    ) -> bool:
+        async with self.pool.acquire() as db, db.transaction():
+            # Use the same lock order as matching when reading both slots.
+            for source in PlatformSource:
+                await db.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                    f"{user_id}:{source.value}",
+                )
+            copied = await db.fetchval(
+                """
+                WITH copied AS (
+                    INSERT INTO resume (resume_id, title, text, last_position_title)
+                    SELECT gen_random_uuid()::text, r.title, r.text, r.last_position_title
+                    FROM resume r JOIN resume_to_user l USING (resume_id)
+                    WHERE l.user_id=$1 AND l.resume_id=$2 AND l.is_active
+                      AND l.source <> $3::platform_source AND NOT EXISTS (
+                          SELECT 1 FROM resume_to_user
+                          WHERE user_id=$1 AND source=$3 AND is_active
+                      )
+                    RETURNING resume_id
+                )
+                INSERT INTO resume_to_user (resume_id, user_id, source)
+                SELECT resume_id, $1, $3 FROM copied RETURNING resume_id
+                """,
+                user_id,
+                resume_id,
+                target.value,
+            )
+            return copied is not None
+
     async def list_for_user(self, user_id: int) -> list[ResumeSummary]:
         async with self.pool.acquire() as connection:
             rows = await connection.fetch(

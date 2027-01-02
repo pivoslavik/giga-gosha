@@ -14,6 +14,7 @@ class IntegrationConfig(BaseSettings):
     browser_origin: str = "http://127.0.0.1:8090"
     snapshot_dir: Path = Path("/state/browser")
     ml_url: str | None = None
+    cover_letters_enabled: bool = True
     hh_browser_enabled: bool = False
     hh_use_default_resume: bool = False
     habr_browser_enabled: bool = False

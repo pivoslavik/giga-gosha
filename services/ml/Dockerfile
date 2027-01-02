@@ -8,7 +8,10 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/models OMP_NUM_THREADS=2
 COPY services/ml/requirements.txt services/ml/requirements-base.txt /tmp/
 RUN pip install --no-cache-dir --timeout 120 -r /tmp/requirements.txt
-RUN mkdir -p /models && chown 65532:65532 /models
+RUN groupadd --gid 65532 ml \
+    && useradd --uid 65532 --gid 65532 --home-dir /models --no-create-home --shell /usr/sbin/nologin ml \
+    && mkdir -p /models && chown 65532:65532 /models
+ENV HOME=/models
 COPY packages/ packages/
 COPY services/ml/ services/ml/
 

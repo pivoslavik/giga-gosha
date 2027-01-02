@@ -22,7 +22,7 @@ x-app: &app
     KAFKA_VACANCIES_GROUP: ${KAFKA_VACANCIES_GROUP}
     KAFKA_VACANCIES_DLQ_TOPIC: ${KAFKA_VACANCIES_DLQ_TOPIC}
     KAFKA_VACANCIES_TOPIC: ${KAFKA_VACANCIES_TOPIC}
-  depends_on:
+  depends_on: &app-dependencies
     postgres:
       condition: service_healthy
     kafka:
@@ -54,16 +54,26 @@ services:
 
   bot:
     <<: *app
+    depends_on:
+      <<: *app-dependencies
+      integration:
+        condition: service_healthy
+      ml:
+        condition: service_healthy
     environment:
       <<: *app-environment
+      AUTO_APPLY_HOURLY_LIMIT: ${AUTO_APPLY_HOURLY_LIMIT-20}
+      BOT_JUNIOR_DEV_QA_ONLY: ${BOT_JUNIOR_DEV_QA_ONLY:-false}
       BOT_APPLICATIONS_ENABLED: ${BOT_APPLICATIONS_ENABLED:-false}
       BOT_MATCHING_ENABLED: ${BOT_MATCHING_ENABLED:-true}
       BOT_TOKEN: ${BOT_TOKEN:-}
+      BOT_ALLOWED_USER_IDS: "${BOT_ALLOWED_USER_IDS:-}"
       BOT_HEALTH_PORT: "8080"
       BOT_KAFKA_NOTIFICATIONS_ENABLED: ${BOT_KAFKA_NOTIFICATIONS_ENABLED:-false}
+      KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-notifications.requested}
       BOT_NOTIFICATIONS_DLQ_TOPIC: ${KAFKA_NOTIFICATIONS_DLQ_TOPIC:-notifications.invalid.v1}
       BOT_INTEGRATION_URL: ${BOT_INTEGRATION_URL:-http://integration:8080}
-      BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:-}
+      BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?Set INTEGRATION_BOT_API_TOKEN in .env}
       BOT_ML_URL: ${BOT_ML_URL:-http://ml:8080}
     build:
       context: .
@@ -125,10 +135,17 @@ services:
 
   integration:
     <<: *app
+    init: true
+    stop_grace_period: 60s
+    depends_on:
+      <<: *app-dependencies
+      browser:
+        condition: service_healthy
     environment:
       <<: *app-environment
-      INTEGRATION_BOT_API_TOKEN: ${INTEGRATION_BOT_API_TOKEN:-}
-      INTEGRATION_WORKER_TOKEN: ${INTEGRATION_WORKER_TOKEN:-}
+      AUTO_APPLY_HOURLY_LIMIT: ${AUTO_APPLY_HOURLY_LIMIT-20}
+      INTEGRATION_BOT_API_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?Set INTEGRATION_BOT_API_TOKEN in .env}
+      INTEGRATION_WORKER_TOKEN: ${INTEGRATION_WORKER_TOKEN:?Set INTEGRATION_WORKER_TOKEN in .env}
       INTEGRATION_WORKER_URL: ${INTEGRATION_WORKER_URL:-http://browser:8081}
       INTEGRATION_BROWSER_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
       KAFKA_APPLICATIONS_ENABLED: ${KAFKA_APPLICATIONS_ENABLED:-false}
@@ -139,6 +156,7 @@ services:
       KAFKA_APPLICATIONS_REPLICATION_FACTOR: ${KAFKA_APPLICATIONS_REPLICATION_FACTOR:-1}
       KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-notifications.requested}
       INTEGRATION_ML_URL: ${INTEGRATION_ML_URL:-http://ml:8080}
+      INTEGRATION_COVER_LETTERS_ENABLED: ${INTEGRATION_COVER_LETTERS_ENABLED:-true}
       INTEGRATION_HH_BROWSER_ENABLED: ${INTEGRATION_HH_BROWSER_ENABLED:-false}
       INTEGRATION_HH_USE_DEFAULT_RESUME: ${INTEGRATION_HH_USE_DEFAULT_RESUME:-false}
       INTEGRATION_HABR_BROWSER_ENABLED: ${INTEGRATION_HABR_BROWSER_ENABLED:-false}
@@ -147,6 +165,38 @@ services:
     build:
       context: .
       dockerfile: services/integration/Dockerfile
+
+  browser:
+    build:
+      context: .
+      dockerfile: services/browser/Dockerfile
+    command: [python, -m, services.browser.worker]
+    environment:
+      BROWSER_CONTROL_TOKEN_SHA256: ${BROWSER_CONTROL_TOKEN_SHA256:?}
+      BROWSER_INTEGRATION_URL: http://integration:8080
+      BROWSER_PUBLIC_ORIGIN: ${AUTH_PUBLIC_ORIGIN:-http://127.0.0.1:8090}
+      BROWSER_PROBES: ${BROWSER_PROBES:-{}}
+    ports:
+      - '127.0.0.1:${AUTH_BROWSER_PORT:-8090}:8080'
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "3", "http://127.0.0.1:8081/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=384m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./infra/browser/seccomp_profile.json
+    shm_size: 256mb
+    mem_limit: 1536m
+    cpus: 1
+    pids_limit: 512
+    stop_grace_period: 60s
 
   postgres:
     image: postgres:17.11-bookworm
@@ -179,6 +229,12 @@ services:
       timeout: 10s
       retries: 8
       start_period: 20s
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${APP_SUBNET:-10.241.72.16/28}
 
 volumes:
   ml-models:

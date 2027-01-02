@@ -74,17 +74,22 @@ def setup_resumes_handler(
 ) -> Router:
     router = Router(name="resumes")
 
-    async def show_resumes(message: Message) -> None:
+    async def show_resumes(message: Message, telegram_id: int) -> None:
         if message.chat.type != "private":
             await message.answer("Откройте бота в личном чате.")
             return
-        user_id = await profile_service.get_user_id(message.from_user.id)
+        user_id = await profile_service.get_user_id(telegram_id)
         if user_id is None:
             await message.answer("Сначала запусти бота командой /start.")
             return
         resumes = await resume_service.list_for_user(user_id)
         by_source = {resume.source: resume for resume in resumes}
-        lines = ["<b>Мои резюме</b>", ""]
+        lines = [
+            "<b>Мои резюме</b>",
+            "Бот использует текст PDF для подбора и сопроводительных писем. "
+            "При отправке используется резюме или профиль самой площадки.",
+            "",
+        ]
         for source in PlatformSource:
             resume = by_source.get(source)
             if resume is None:
@@ -111,7 +116,33 @@ def setup_resumes_handler(
         state: FSMContext,
     ) -> None:
         await state.clear()
-        await show_resumes(message)
+        await show_resumes(message, message.from_user.id)
+
+    @router.callback_query(F.data.startswith("resumes:reuse:"))
+    async def reuse_resume(callback: CallbackQuery) -> None:
+        if (
+            not isinstance(callback.message, Message)
+            or callback.message.chat.type != "private"
+        ):
+            await callback.answer("Откройте бота в личном чате.", show_alert=True)
+            return
+        try:
+            _, _, source, resume_id = callback.data.split(":")
+            target = PlatformSource(source)
+        except ValueError:
+            await callback.answer("Некорректная кнопка.", show_alert=True)
+            return
+        telegram_id = callback.from_user.id
+        user_id = await profile_service.get_user_id(telegram_id)
+        if user_id is None or not await resume_service.reuse(
+            user_id, resume_id, target
+        ):
+            await callback.answer(
+                "Данные изменились. Откройте «Мои резюме».", show_alert=True
+            )
+            return
+        await callback.answer("Резюме скопировано.")
+        await show_resumes(callback.message, telegram_id)
 
     @router.callback_query(F.data.startswith("resumes:upload:"))
     async def choose_platform(
@@ -276,7 +307,7 @@ def setup_resumes_handler(
         await message.answer(
             f"Резюме «{summary.title}» для {PLATFORM_NAMES[summary.source]} сохранено."
         )
-        await show_resumes(message)
+        await show_resumes(message, message.from_user.id)
 
     @router.message(ResumeUploadStates.waiting_for_pdf)
     async def ask_for_pdf(message: Message) -> None:
