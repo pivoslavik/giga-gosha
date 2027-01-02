@@ -1,14 +1,15 @@
 import asyncio
 
-from aiohttp import ClientSession, web
+from aiohttp import web
 
-from packages import kafka
 from packages.contracts.resumes import MAX_RESUME_SIZE
-from packages.db import DatabaseConfig, add_new_connection
+from packages.llm import LLMClient
 from packages.matching import Requested
+from packages.runtime import kafka
+from packages.runtime.db import DatabaseConfig, add_new_connection
+
 from .config import BrokerConfig, MLConfig
 from .cover_letter import handler as letters
-from .cover_letter.client import LetterClient
 from .cover_letter.repository import LetterRepository
 from .cover_letter.service import LetterService
 from .embeddings import Embeddings
@@ -80,14 +81,16 @@ async def create_app():
     embeddings = await asyncio.to_thread(
         Embeddings.load, config.embedding_model, config.embedding_revision
     )
-    pool = await add_new_connection(DatabaseConfig())
-    session = ClientSession()
-    client = LetterClient(
-        session,
-        config.llm_base_url,
-        config.llm_model,
-        config.llm_api_key.get_secret_value(),
+    client = LLMClient(
+        base_url=config.llm_base_url,
+        model=config.llm_model,
+        api_key=config.llm_api_key.get_secret_value(),
     )
+    try:
+        pool = await add_new_connection(DatabaseConfig())
+    except BaseException:
+        await client.close()
+        raise
     app = http_app(LetterService(LetterRepository(pool), client))
 
     async def lifecycle(app):
@@ -99,7 +102,7 @@ async def create_app():
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            await session.close()
+            await client.close()
             await pool.close()
 
     app.cleanup_ctx.append(lifecycle)

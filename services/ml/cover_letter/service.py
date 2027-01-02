@@ -1,5 +1,7 @@
 from packages.applications.letters import CoverLetterRequest, CoverLetterResponse
-from .client import LetterClient
+from packages.llm import LLMClient, ModelUnavailable
+
+from .instructions import INSTRUCTIONS
 from .repository import LetterRepository
 
 
@@ -8,7 +10,7 @@ class InvalidApplicationContext(ValueError):
 
 
 class LetterService:
-    def __init__(self, repository: LetterRepository, client: LetterClient):
+    def __init__(self, repository: LetterRepository, client: LLMClient):
         self.repository = repository
         self.client = client
 
@@ -21,10 +23,16 @@ class LetterService:
             for key, value in request.answers.items()
             if value is not None and str(value).strip()
         }
-        return await self.client.generate(
+        result = await self.client.generate_json(
+            INSTRUCTIONS,
             {
                 **dict(row),
                 "employerQuestions": request.employer_questions,
                 "answers": answers,
-            }
+            },
+            CoverLetterResponse,
+            timeout=24,
         )
+        if any(question.question_id in answers for question in result.questions):
+            raise ModelUnavailable("The model repeated an answered question")
+        return result

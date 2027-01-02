@@ -8,7 +8,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiokafka.structs import TopicPartition
 from pydantic import ValidationError
 
-from packages import kafka
+from packages.runtime import kafka
 from packages.applications.models import ApplicationAction
 from services.bot.features.applications.presentation import present_action
 from services.bot.features.external_sessions.presentation import platform_menu

@@ -3,7 +3,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 
-from packages import kafka
+from packages.runtime import kafka
 from packages.applications.repository import ApplicationsRepository
 from packages.platforms import PlatformSource
 

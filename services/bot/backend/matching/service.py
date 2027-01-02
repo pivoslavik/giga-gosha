@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from packages import kafka
+from packages.runtime import kafka
 from packages.matching import Completed, Incremental, Initial, Job, Requested
 from packages.matching.config import MatchingConfig
 from .repository import MatchingRepository

@@ -7,7 +7,7 @@ import asyncpg
 from aiohttp import web
 from pydantic import ValidationError
 
-from packages.db import DatabaseConfig, add_new_connection
+from packages.runtime.db import DatabaseConfig, add_new_connection
 
 from .config import BrowserConfig
 from .connection.api.core import create_app

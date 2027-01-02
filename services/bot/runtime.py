@@ -5,8 +5,8 @@ from aiohttp import ClientSession, web
 from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 
-from packages import kafka
-from packages.db import DatabaseConfig, add_new_connection
+from packages.runtime import kafka
+from packages.runtime.db import DatabaseConfig, add_new_connection
 from packages.matching.config import MatchingConfig
 from services.bot.backend.applications.repository import AutoApplicationsRepository
 from services.bot.backend.applications.service import AutoApplicationsService

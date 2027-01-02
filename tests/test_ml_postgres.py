@@ -9,14 +9,14 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from packages import kafka
 from packages.applications.letters import CoverLetterRequest
 from packages.matching import Completed, Incremental, Initial
+from packages.runtime import kafka
 from packages.vacancies import Vacancy
 from services.bot.backend.matching.repository import MatchingRepository as BotRepository
 from services.bot.backend.matching.service import MatchingService as BotService
 from services.migrations.runner import migrate_up, migrate_down
-from services.ml.config import BrokerConfig, MLConfig
+from services.ml.config import BrokerConfig
 from services.ml.embeddings import Embeddings
 from services.ml.cover_letter.repository import LetterRepository
 from services.ml.indexing.repository import IndexRepository
@@ -247,26 +247,31 @@ def test_new_resume_updates_only_untouched_suggestions():
 
 
 @pytest.mark.skipif(not BROKERS, reason="requires TEST_KAFKA_BROKERS")
-def test_matching_kafka_round_trip():
+def test_matching_kafka_round_trip(monkeypatch):
     async def check():
         encoder = Encoder()
         if os.getenv("TEST_ML_EMBEDDINGS") == "1":
-            options = MLConfig()
             encoder = Embeddings.load(
-                options.embedding_model, options.embedding_revision
+                os.environ["ML_EMBEDDING_MODEL"], os.environ["ML_EMBEDDING_REVISION"]
             )
         prefix = "test." + uuid4().hex
-        config = BrokerConfig(
-            brokers=BROKERS,
-            matching_topic=prefix + ".jobs",
-            matching_results_topic=prefix + ".results",
-            vacancies_topic=prefix + ".vacancies",
-            vacancies_group=prefix + ".index",
-            matching_jobs_group=prefix + ".ml",
-            matching_results_group=prefix + ".bot",
-            matching_dlq_topic=prefix + ".dlq",
-            vacancies_dlq_topic=prefix + ".bad",
-        )
+        for name, value in {
+            "KAFKA_BROKERS": BROKERS,
+            "KAFKA_MATCHING_TOPIC": prefix + ".jobs",
+            "KAFKA_MATCHING_RESULTS_TOPIC": prefix + ".results",
+            "KAFKA_VACANCIES_TOPIC": prefix + ".vacancies",
+            "KAFKA_VACANCIES_GROUP": prefix + ".index",
+            "KAFKA_MATCHING_JOBS_GROUP": prefix + ".ml",
+            "KAFKA_MATCHING_RESULTS_GROUP": prefix + ".bot",
+            "KAFKA_MATCHING_DLQ_TOPIC": prefix + ".dlq",
+            "KAFKA_VACANCIES_DLQ_TOPIC": prefix + ".bad",
+            "KAFKA_VACANCIES_PARTITIONS": "1",
+            "KAFKA_VACANCIES_REPLICATION_FACTOR": "1",
+            "KAFKA_MATCHING_PARTITIONS": "1",
+            "KAFKA_MATCHING_REPLICATION_FACTOR": "1",
+        }.items():
+            monkeypatch.setenv(name, value)
+        config = BrokerConfig()
         async with database() as pool, kafka.publishing(BROKERS) as sender:
             await config.ensure_topics()
             await kafka.ensure_topics(BROKERS, [config.vacancies_topic])

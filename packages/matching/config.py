@@ -1,19 +1,29 @@
-from pydantic import PositiveInt
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from os import environ
 
-from packages.kafka import ensure_topics
+from pydantic import BaseModel, ConfigDict, PositiveInt
+
+from packages.runtime.kafka import ensure_topics
 
 
-class MatchingConfig(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="KAFKA_")
+class MatchingConfig(BaseModel):
+    model_config = ConfigDict(str_min_length=1, str_strip_whitespace=True)
+
     brokers: str
     matching_topic: str
-    matching_results_topic: str = "matching.results.v1"
-    matching_dlq_topic: str = "matching.invalid.v1"
-    matching_partitions: PositiveInt = 1
-    matching_replication_factor: PositiveInt = 1
-    matching_jobs_group: str = "ml.matching.v1"
-    matching_results_group: str = "bot.matching.v1"
+    matching_results_topic: str
+    matching_dlq_topic: str
+    matching_partitions: PositiveInt
+    matching_replication_factor: PositiveInt
+    matching_jobs_group: str
+    matching_results_group: str
+
+    def __init__(self) -> None:
+        super().__init__(
+            **{
+                name: environ[f"KAFKA_{name.upper()}"]
+                for name in type(self).model_fields
+            }
+        )
 
     async def ensure_topics(self):
         await ensure_topics(

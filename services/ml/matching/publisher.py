@@ -1,6 +1,6 @@
 import asyncio
 
-from packages import kafka
+from packages.runtime import kafka
 from .repository import MatchingRepository
 
 

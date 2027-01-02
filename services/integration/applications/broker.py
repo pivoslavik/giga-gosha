@@ -5,7 +5,7 @@ from aiokafka import AIOKafkaProducer
 from aiokafka.structs import ConsumerRecord, TopicPartition
 from pydantic import ValidationError
 
-from packages import kafka
+from packages.runtime import kafka
 from packages.applications.models import DispatchCommand
 from packages.applications.repository import ApplicationsRepository
 

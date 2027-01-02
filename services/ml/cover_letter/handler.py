@@ -2,7 +2,8 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from packages.applications.letters import CoverLetterRequest
-from .client import ModelUnavailable
+from packages.llm import ModelUnavailable
+
 from .service import InvalidApplicationContext, LetterService
 
 

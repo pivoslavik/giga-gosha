@@ -1,5 +1,6 @@
 import asyncpg
 
+from packages.contracts.profile import Specialization
 from packages.vacancies import Vacancy
 
 
@@ -19,7 +20,7 @@ class IndexRepository:
     async def save(
         self,
         vacancy: Vacancy,
-        labels: list[str],
+        labels: list[Specialization],
         digest: str,
         embedding: list[float],
         model: str,
@@ -53,7 +54,7 @@ class IndexRepository:
                 vacancy.city,
                 vacancy.work_format,
                 vacancy.schedule,
-                labels,
+                [label.value for label in labels],
                 digest,
                 embedding,
                 model,

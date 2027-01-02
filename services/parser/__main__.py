@@ -7,7 +7,7 @@ from typing import Any
 from aiohttp import ClientSession, ClientTimeout
 from pydantic import ValidationError
 
-from packages.db import DatabaseConfig, add_new_connection
+from packages.runtime.db import DatabaseConfig, add_new_connection
 from packages.runtime.health import health_server
 from .config import ParserConfig
 from .infrastructure.kafka import KafkaPublisher
@@ -22,7 +22,7 @@ logging.basicConfig(
 
 
 async def main() -> None:
-    from packages import kafka
+    from packages.runtime import kafka
 
     config = ParserConfig()
     pool = await add_new_connection(DatabaseConfig())

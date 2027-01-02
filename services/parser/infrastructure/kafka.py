@@ -5,7 +5,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from packages import kafka
+from packages.runtime import kafka
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy, VacancyUpsertedEvent
 from ..config import ParserConfig

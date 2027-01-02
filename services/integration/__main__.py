@@ -7,7 +7,7 @@ from packages.applications.repository import ApplicationsRepository
 from packages.browser_jobs.repository import JobsRepository
 from packages.external_sessions.snapshots import SnapshotStore
 from packages.platforms import PlatformSource
-from packages.db import DatabaseConfig, add_new_connection
+from packages.runtime.db import DatabaseConfig, add_new_connection
 from .applications.api import ApplicationsApi
 from .applications.config import DispatchConfig
 from .applications.checks import ApplicationChecks
