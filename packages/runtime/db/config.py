@@ -1,4 +1,4 @@
-from pydantic import Field, PostgresDsn
+from pydantic import AliasChoices, Field, PostgresDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,8 +10,20 @@ class DatabaseConfig(BaseSettings):
     db: str
     user: str
     password: str = Field(repr=False)
-    min_size: int = Field(default=1, ge=0)
-    max_size: int = Field(default=5, ge=1)
+    min_size: int = Field(
+        default=1,
+        validation_alias=AliasChoices(
+            "POSTGRES_POOL_MIN_SIZE", "POSTGRES_MIN_SIZE", "min_size"
+        ),
+        ge=0,
+    )
+    max_size: int = Field(
+        default=5,
+        validation_alias=AliasChoices(
+            "POSTGRES_POOL_MAX_SIZE", "POSTGRES_MAX_SIZE", "max_size"
+        ),
+        ge=1,
+    )
     command_timeout: float = Field(default=30.0, gt=0)
 
     @property

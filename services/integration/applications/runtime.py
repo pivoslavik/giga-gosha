@@ -3,8 +3,7 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 
-from aiokafka import AIOKafkaProducer
-
+from packages.runtime import kafka
 from packages.applications.repository import ApplicationsRepository
 from packages.platforms import PlatformSource
 
@@ -39,11 +38,7 @@ async def dispatch_runtime(
     config: DispatchConfig,
 ) -> AsyncIterator[None]:
     await ensure_topics(config)
-    producer = AIOKafkaProducer(
-        bootstrap_servers=config.brokers,
-        enable_idempotence=True,
-        acks="all",
-    )
+    producer = kafka.producer(config.brokers)
     tasks = []
     try:
         await producer.start()

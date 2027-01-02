@@ -5,12 +5,10 @@ from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
-from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from aiokafka.errors import TopicAlreadyExistsError
 from aiokafka.structs import TopicPartition
 from pydantic import ValidationError
 
+from packages.runtime import kafka
 from packages.applications.models import ApplicationAction
 from services.bot.features.applications.presentation import present_action
 from services.bot.features.external_sessions.presentation import platform_menu
@@ -111,17 +109,7 @@ async def accept_message(repository, value):
 
 
 async def ensure_dlq_topic(brokers: str, dlq_topic: str) -> None:
-    admin = AIOKafkaAdminClient(bootstrap_servers=brokers)
-    try:
-        await admin.start()
-        try:
-            await admin.create_topics(
-                [NewTopic(name=dlq_topic, num_partitions=1, replication_factor=1)]
-            )
-        except TopicAlreadyExistsError:
-            pass
-    finally:
-        await admin.close()
+    await kafka.ensure_topics(brokers, [dlq_topic])
 
 
 async def process_notification_message(
@@ -167,18 +155,8 @@ async def process_notification_message(
 
 async def consume(repository, brokers, topic, group, dlq_topic):
     await ensure_dlq_topic(brokers, dlq_topic)
-    consumer = AIOKafkaConsumer(
-        topic,
-        bootstrap_servers=brokers,
-        group_id=group,
-        enable_auto_commit=False,
-        auto_offset_reset="earliest",
-    )
-    producer = AIOKafkaProducer(
-        bootstrap_servers=brokers,
-        enable_idempotence=True,
-        acks="all",
-    )
+    consumer = kafka.consumer(brokers, topic, group)
+    producer = kafka.producer(brokers)
     try:
         await producer.start()
         await consumer.start()

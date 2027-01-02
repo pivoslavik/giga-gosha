@@ -12,6 +12,7 @@ COPY services/bot/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
     && rm /tmp/requirements.txt
 
+COPY packages/matching/ packages/matching/
 COPY packages/runtime/ packages/runtime/
 COPY packages/applications/ packages/applications/
 COPY packages/platforms/ packages/platforms/

@@ -1,3 +1,4 @@
+from packages.contracts.resumes import MAX_RESUME_SIZE
 from packages.platforms import PlatformSource
 from services.bot.backend.resumes.models import ParsedResume, ResumeSummary
 from services.bot.backend.resumes.repository import ResumeRepository
@@ -6,8 +7,6 @@ from services.bot.features.resumes.client import (
     ResumeParsingClient,
     ResumeServiceUnavailable,
 )
-
-MAX_RESUME_SIZE = 10 * 1024 * 1024
 
 
 class InvalidResume(ValueError):

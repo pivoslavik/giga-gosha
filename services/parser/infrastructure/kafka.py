@@ -5,6 +5,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
+from packages.runtime import kafka
 from packages.platforms import PlatformSource
 from packages.vacancies import Vacancy, VacancyUpsertedEvent
 from ..config import ParserConfig
@@ -31,26 +32,12 @@ class KafkaPublisher:
 
     @staticmethod
     async def ensure_topic(config: ParserConfig) -> None:
-        from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-        from aiokafka.errors import TopicAlreadyExistsError
-
-        admin = AIOKafkaAdminClient(bootstrap_servers=config.kafka_brokers.split(","))
-        try:
-            await admin.start()
-            try:
-                await admin.create_topics(
-                    [
-                        NewTopic(
-                            name=config.kafka_topic,
-                            num_partitions=config.kafka_partitions,
-                            replication_factor=config.kafka_replication_factor,
-                        )
-                    ]
-                )
-            except TopicAlreadyExistsError:
-                pass
-        finally:
-            await admin.close()
+        await kafka.ensure_topics(
+            config.kafka_brokers,
+            [config.kafka_topic],
+            config.kafka_partitions,
+            config.kafka_replication_factor,
+        )
 
     async def publish_once(self) -> int:
         claim_token, rows = await self.repository.claim_vacancies(

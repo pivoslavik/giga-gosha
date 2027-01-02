@@ -7,8 +7,7 @@ from typing import Any
 from aiohttp import ClientSession, ClientTimeout
 from pydantic import ValidationError
 
-from packages.runtime.db.config import DatabaseConfig
-from packages.runtime.db.db import add_new_connection
+from packages.runtime.db import DatabaseConfig, add_new_connection
 from packages.runtime.health import health_server
 from .config import ParserConfig
 from .infrastructure.kafka import KafkaPublisher
@@ -23,7 +22,7 @@ logging.basicConfig(
 
 
 async def main() -> None:
-    from aiokafka import AIOKafkaProducer
+    from packages.runtime import kafka
 
     config = ParserConfig()
     pool = await add_new_connection(DatabaseConfig())
@@ -36,11 +35,7 @@ async def main() -> None:
 
     try:
         await KafkaPublisher.ensure_topic(config)
-        producer = AIOKafkaProducer(
-            bootstrap_servers=config.kafka_brokers.split(","),
-            enable_idempotence=True,
-            acks="all",
-        )
+        producer = kafka.producer(config.kafka_brokers)
         await producer.start()
         producer_started = True
 
