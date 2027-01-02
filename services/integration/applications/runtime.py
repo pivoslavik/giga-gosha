@@ -14,6 +14,8 @@ from .broker import (
     publish_outbox,
 )
 from .config import DispatchConfig
+from .digest import digest_loop
+from .digest_repository import DigestRepository
 from .platform import Platform
 from .worker import worker_loop
 
@@ -43,6 +45,7 @@ async def dispatch_runtime(
     try:
         await producer.start()
         components = {
+            "digest": lambda: digest_loop(DigestRepository(repository.pool)),
             "publisher": lambda: publish_outbox(repository, producer, config),
             "consumer": lambda: consume_commands(repository, producer, config),
             "notifications": lambda: publish_notifications(

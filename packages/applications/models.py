@@ -21,6 +21,11 @@ VACANCY_URL_PATTERN = (
 )
 
 
+class ApplicationMode(StrEnum):
+    AUTO = "auto"
+    MANUAL = "manual"
+
+
 class ApplicationStatus(StrEnum):
     READY = "ready"
     QUEUED = "queued"
@@ -94,6 +99,7 @@ class CreateApplicationResponse(Model):
 class DispatchRequest(Model):
     telegram_id: int = Field(gt=0, le=2**63 - 1)
     dispatch_id: UUID
+    mode: ApplicationMode | None = None
 
 
 class DispatchResponse(Model):
@@ -145,6 +151,7 @@ class ClaimedAttempt(Model):
 
 
 class PlatformResult(Model):
+    submitted_by_worker: bool = False
     status: AttemptStatus
     reason: str | None = None
     external_application_id: str | None = None
@@ -162,6 +169,10 @@ class PlatformResult(Model):
         if self.status == AttemptStatus.SENT:
             if self.sent_at is None:
                 raise ValueError("sent requires confirmed sent_at")
-        elif self.sent_at is not None or self.external_application_id is not None:
+        elif (
+            self.submitted_by_worker
+            or self.sent_at is not None
+            or self.external_application_id is not None
+        ):
             raise ValueError("Only sent may contain confirmation")
         return self

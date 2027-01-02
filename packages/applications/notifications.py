@@ -15,11 +15,21 @@ class ActionNotificationPayload(Model):
     data: ApplicationAction
 
 
-class ActionNotification(Model):
+class DigestPayload(Model):
+    user_id: str = Field(alias="userId")
+    kind: Literal["auto_apply_digest"] = "auto_apply_digest"
+    text: str
+
+
+class Notification(Model):
     event_id: UUID = Field(alias="eventId")
     type: Literal["notification.requested"] = "notification.requested"
     version: Literal[1] = 1
     occurred_at: AwareDatetime = Field(alias="occurredAt")
+    payload: ActionNotificationPayload | DigestPayload = Field(discriminator="kind")
+
+
+class ActionNotification(Notification):
     payload: ActionNotificationPayload
 
 

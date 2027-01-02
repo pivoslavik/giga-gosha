@@ -3,10 +3,11 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
-from .notifications import ActionNotification, action_notification
+from .notifications import Notification, action_notification
 
 from .models import (
     Application,
+    ApplicationMode,
     ApplicationState,
     ApplicationStatus,
     AttemptStatus,
@@ -93,6 +94,7 @@ class ApplicationsRepository:
         *,
         telegram_id: int | None = None,
         dispatch_id: UUID | None = None,
+        mode: ApplicationMode | None = None,
     ) -> UUID:
         dispatch_id = dispatch_id or uuid4()
         async with self.pool.acquire() as conn:
@@ -147,10 +149,11 @@ class ApplicationsRepository:
                 try:
                     async with conn.transaction():
                         await conn.execute(
-                            """INSERT INTO application_attempts (dispatch_id, application_id)
-                            VALUES ($1, $2)""",
+                            """INSERT INTO application_attempts (dispatch_id, application_id, requested_mode)
+                            VALUES ($1, $2, $3)""",
                             dispatch_id,
                             application_id,
+                            mode,
                         )
                 except asyncpg.UniqueViolationError:
                     raise DispatchNotAllowed(
@@ -245,7 +248,7 @@ class ApplicationsRepository:
                 if confirmed is None:
                     return False
                 await conn.execute(
-                    """UPDATE applications SET status = 'sent', sent_at = $2,
+                    """UPDATE applications SET status = 'sent', mode = 'manual', sent_at = $2,
                     external_application_id = $3, action = NULL WHERE application_id = $1""",
                     application.application_id,
                     result.sent_at,
@@ -414,7 +417,7 @@ class ApplicationsRepository:
                 if status != ApplicationStatus.SENDING:
                     return False
 
-                finished = await conn.fetchval(
+                finished = await conn.fetchrow(
                     """UPDATE application_attempts
                     SET status = $3::application_attempt_status,
                         reason = $4, lease_until = NULL
@@ -428,7 +431,7 @@ class ApplicationsRepository:
                             OR ($3::application_attempt_status IN ('sent', 'rejected', 'unknown')
                                 AND platform_call_started_at IS NOT NULL)
                         )
-                    RETURNING dispatch_id""",
+                    RETURNING requested_mode""",
                     attempt.dispatch_id,
                     attempt.claim_token,
                     result.status.value,
@@ -448,7 +451,7 @@ class ApplicationsRepository:
                     SET status = $2::application_status,
                         external_application_id = $3, sent_at = $4,
                         action = $5::jsonb,
-                        cover_letter = COALESCE($6, cover_letter)
+                        cover_letter = COALESCE($6, cover_letter), mode = $7
                     WHERE application_id = $1""",
                     attempt.application.application_id,
                     application_status,
@@ -460,6 +463,7 @@ class ApplicationsRepository:
                         else None
                     ),
                     result.action.cover_letter if result.action else None,
+                    finished["requested_mode"] if result.submitted_by_worker else None,
                 )
                 if result.action is not None:
                     event = action_notification(attempt, result.action)
@@ -473,15 +477,15 @@ class ApplicationsRepository:
                     )
                 return True
 
-    async def pending_notifications(self, limit: int = 100) -> list[ActionNotification]:
+    async def pending_notifications(self, limit: int = 100) -> list[Notification]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 """SELECT payload FROM application_notification_outbox o
-                JOIN applications a USING (application_id)
-                WHERE published_at IS NULL AND a.duplicate_of IS NULL ORDER BY created_at, event_id LIMIT $1""",
+                LEFT JOIN applications a USING (application_id)
+                WHERE o.published_at IS NULL AND a.duplicate_of IS NULL ORDER BY o.created_at, o.event_id LIMIT $1""",
                 limit,
             )
-        return [ActionNotification.model_validate_json(row["payload"]) for row in rows]
+        return [Notification.model_validate_json(row["payload"]) for row in rows]
 
     async def mark_notification_published(self, event_id: UUID) -> None:
         async with self.pool.acquire() as conn:

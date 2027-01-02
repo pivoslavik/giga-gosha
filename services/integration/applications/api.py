@@ -53,6 +53,7 @@ class ApplicationsApi:
                 application_id,
                 telegram_id=data.telegram_id,
                 dispatch_id=data.dispatch_id,
+                mode=data.mode,
             )
         except ApplicationNotFound:
             raise web.HTTPNotFound(text="Application not found") from None
