@@ -1,0 +1,5 @@
+-r requirements.txt
+-r services/bot/requirements.txt
+-r services/parser/requirements.txt
+-r services/migrations/requirements.txt
+-r services/ml/requirements-base.txt

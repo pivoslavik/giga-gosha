@@ -6,7 +6,7 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HOME=/models OMP_NUM_THREADS=2
-COPY services/ml/requirements.txt /tmp/requirements.txt
+COPY services/ml/requirements.txt services/ml/requirements-base.txt /tmp/
 RUN pip install --no-cache-dir --timeout 120 -r /tmp/requirements.txt
 RUN mkdir -p /models && chown 65532:65532 /models
 COPY packages/ packages/
