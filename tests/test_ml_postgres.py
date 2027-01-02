@@ -15,7 +15,7 @@ from packages.runtime import kafka
 from packages.vacancies import Vacancy
 from services.bot.backend.matching.repository import MatchingRepository as BotRepository
 from services.bot.backend.matching.service import MatchingService as BotService
-from services.migrations.runner import migrate_up, migrate_down
+from services.migrations.runner import discover_migrations, migrate_up, migrate_down
 from services.ml.config import BrokerConfig
 from services.ml.embeddings import Embeddings
 from services.ml.cover_letter.repository import LetterRepository
@@ -200,8 +200,14 @@ def test_index_cursor_snapshot_delivery_and_resume_ownership():
             assert await pool.fetchval("SELECT index_cursor FROM matching_state") == 11
             assert await pool.fetchval("SELECT count(*) FROM applications") == 4
             async with pool.acquire() as db:
-                await migrate_down(db, MIGRATIONS, "000014")
-                assert await migrate_up(db, MIGRATIONS) == ["000014"]
+                versions = [
+                    m.version
+                    for m in discover_migrations(MIGRATIONS)
+                    if m.version >= "000014"
+                ]
+                for version in reversed(versions):
+                    await migrate_down(db, MIGRATIONS, version)
+                assert await migrate_up(db, MIGRATIONS) == versions
 
     asyncio.run(check())
 

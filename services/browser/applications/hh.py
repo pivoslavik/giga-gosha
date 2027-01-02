@@ -19,6 +19,7 @@ class HHBrowserApplication:
         self.url = "https://hh.ru/vacancy/" + request.vacancy_id
         self.letter_sent = False
         self.was_confirmed = False
+        self.submitted_by_worker = False
 
     def action(self, reason, instructions):
         return ApplicationAction(
@@ -87,6 +88,7 @@ class HHBrowserApplication:
         if await self.confirmed():
             return PlatformResult(
                 status=AttemptStatus.SENT,
+                submitted_by_worker=self.submitted_by_worker,
                 sent_at=datetime.now(timezone.utc),
                 reason=(
                     None
@@ -104,6 +106,7 @@ class HHBrowserApplication:
             await self.page.get_by_role(
                 "button", name="Откликнуться", exact=True
             ).first.click(timeout=10000)
+            self.submitted_by_worker = True
         for _ in range(80):
             if await self.confirmed():
                 # Resume delivery is confirmed; attaching the letter is a separate step.

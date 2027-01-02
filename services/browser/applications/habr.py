@@ -34,6 +34,7 @@ class HabrBrowserApplication:
         self.confirmed_at = None
         self.letter_sent = False
         self.was_confirmed = False
+        self.submitted_by_worker = False
         self.page.on("response", self.observe_response)
 
     def action(self, reason="manual_submission_required", instructions=None):
@@ -92,6 +93,7 @@ class HabrBrowserApplication:
             if self.confirmed_at is not None:
                 return PlatformResult(
                     status=AttemptStatus.SENT,
+                    submitted_by_worker=self.submitted_by_worker,
                     sent_at=self.confirmed_at,
                     reason=(
                         None
@@ -179,6 +181,7 @@ class HabrBrowserApplication:
             await self.page.get_by_role(
                 "button", name="Откликнуться", exact=True
             ).first.click(timeout=10000)
+            self.submitted_by_worker = True
         for _ in range(80):
             confirmed = await self.confirmation()
             if confirmed is not None:
