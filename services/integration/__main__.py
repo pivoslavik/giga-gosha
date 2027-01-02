@@ -104,7 +104,9 @@ async def create_application():
                         if config.ml_url
                         else None
                     )
-                    preparation = ApplicationPreparation(letters)
+                    preparation = ApplicationPreparation(
+                        letters, enabled=config.cover_letters_enabled
+                    )
                     browser_client = BrowserApplicationsClient(
                         session,
                         config.worker_url,

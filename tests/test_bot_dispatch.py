@@ -333,3 +333,183 @@ def test_notification_window_and_recovery_after_committed_dispatch():
             assert await pool.fetchval("SELECT count(*) FROM application_attempts") == 1
 
     asyncio.run(check())
+
+
+def test_junior_dev_qa_only_and_browser_availability():
+    async def check():
+        async with database() as pool:
+            await pool.execute(
+                "UPDATE user_settings SET specializations='{development,testing}'"
+            )
+            for number, title in enumerate(
+                [
+                    "Младший тестировщик ПО",
+                    "Стажёр Java-разработчик",
+                    "Junior Developer",
+                    "Team Lead Junior Developer",
+                    "Junior/Middle QA",
+                    "Junior Project Manager",
+                    "Инженер технической поддержки",
+                    "Java Developer",
+                    "Разработчик курса для junior",
+                ]
+            ):
+                await suggestion(pool, number)
+                await pool.execute(
+                    "UPDATE vacancies SET title=$1 WHERE external_id=$2",
+                    title,
+                    str(number),
+                )
+            queue = DispatchRepository(pool, junior_dev_qa_only=True)
+            await queue.schedule(NOW)
+            assert (
+                await pool.fetchval("SELECT count(*) FROM bot_application_dispatches")
+                == 3
+            )
+            await pool.execute(
+                "INSERT INTO browser_jobs(id,user_id,source,kind,status,message_id) VALUES(gen_random_uuid(),1,'hh','login','ready',1)"
+            )
+            assert not await queue.claim(NOW)
+            await pool.execute("UPDATE browser_jobs SET status='cancelled'")
+            assert (await queue.claim(NOW)).title == "Junior Developer"
+
+    asyncio.run(check())
+
+
+def test_auto_limit_is_shared_and_idempotent():
+    async def check():
+        async with database() as pool:
+            ids = [await suggestion(pool, n) for n in range(22)]
+            repo = ApplicationsRepository(pool)
+            await pool.execute(
+                "UPDATE applications SET source='habr' WHERE application_id=$1", ids[0]
+            )
+            first = await repo.enqueue(ids[0], mode="auto")
+            for app in ids[1:19]:
+                await repo.enqueue(app, mode="auto")
+            last = await asyncio.gather(
+                *(repo.enqueue(app, mode="auto") for app in ids[19:21]),
+                return_exceptions=True,
+            )
+            assert sum(isinstance(x, DispatchNotAllowed) for x in last) == 1
+            assert await repo.enqueue(ids[0], mode="auto", dispatch_id=first) == first
+            assert await pool.fetchval("SELECT count(*) FROM application_outbox") == 20
+            await repo.enqueue(ids[21], mode="manual")
+            remaining = ids[19] if isinstance(last[0], DispatchNotAllowed) else ids[20]
+            await pool.execute(
+                "UPDATE application_attempts SET created_at=now()-interval '2 hours' WHERE dispatch_id=$1",
+                first,
+            )
+            with pytest.raises(DispatchNotAllowed):
+                await repo.enqueue(remaining, mode="auto")
+            await pool.execute(
+                "UPDATE application_attempts SET status='sent',platform_call_started_at=now() WHERE dispatch_id=$1",
+                first,
+            )
+            with pytest.raises(DispatchNotAllowed):
+                await repo.enqueue(remaining, mode="auto")
+            await pool.execute(
+                "UPDATE application_attempts SET platform_call_started_at=created_at WHERE dispatch_id=$1",
+                first,
+            )
+            await repo.enqueue(remaining, mode="auto")
+
+    asyncio.run(check())
+
+
+def test_disabled_letters_skip_generation_and_existing_drafts():
+    async def check():
+        async with database() as pool:
+            app_id = await suggestion(pool)
+            repo = ApplicationsRepository(pool)
+            await repo.enqueue(app_id, mode="auto")
+            attempt = await claim(repo)
+            letters = AsyncMock()
+            gateway = AsyncMock()
+            gateway.prepare.return_value.send.return_value = PlatformResult(
+                status="sent", sent_at=NOW, submitted_by_worker=True
+            )
+            preparation = ApplicationPreparation(letters, enabled=False)
+            assert (
+                await preparation.cover_letter(
+                    attempt.application.model_copy(update={"cover_letter": "draft"})
+                )
+                is None
+            )
+            await execute_attempt(
+                repo, HHPlatform(preparation, gateway, auto_apply_enabled=True), attempt
+            )
+            letters.generate.assert_not_awaited()
+            gateway.prepare.assert_awaited_once_with(attempt.application, None)
+            assert await pool.fetchval(
+                "SELECT status='sent' AND cover_letter IS NULL FROM applications"
+            )
+
+    asyncio.run(check())
+
+
+def test_habr_grade_and_hourly_queue_rollover():
+    async def check():
+        async with database() as pool:
+            await pool.execute("""
+                UPDATE user_settings SET specializations='{development,testing}';
+                INSERT INTO resume(resume_id,title,text) VALUES ('second','Java','Java backend');
+                INSERT INTO resume_to_user(resume_id,user_id,source) VALUES ('second',1,'habr');
+                UPDATE matching_state SET resume_ids_by_source='{"hh":"cv","habr":"second"}';
+                INSERT INTO vacancies(vacancy_id,source,external_id,url,title,responsibilities)
+                VALUES ('habr:1','habr','1','https://career.habr.com/vacancies/1','Automation QA','Навыки: Java. Квалификация: Junior.'),
+                       ('habr:2','habr','2','https://career.habr.com/vacancies/2','Junior Developer','Навыки: Java. Квалификация: Middle.');
+                INSERT INTO applications(application_id,user_id,source,vacancy_id,vacancy_revision,resume_id,score,matching_job_id)
+                SELECT gen_random_uuid(),1,'habr',vacancy_id,1,'second',0.9,'job' FROM vacancies;
+            """)
+            queue = DispatchRepository(pool, junior_dev_qa_only=True)
+            await queue.schedule(NOW)
+            assert (
+                await pool.fetchval("SELECT count(*) FROM bot_application_dispatches")
+                == 1
+            )
+            previous = await suggestion(pool, 99)
+            await pool.execute(
+                """
+                INSERT INTO application_attempts(dispatch_id,application_id,requested_mode,status,created_at)
+                SELECT gen_random_uuid(),$1,'auto','failed',$2 FROM generate_series(1,20)
+            """,
+                previous,
+                NOW,
+            )
+            assert await queue.claim(NOW) is None
+            task = await queue.claim(NOW + timedelta(hours=1))
+            assert task.title == "Automation QA"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_configured_hourly_limit_blocks_bot_and_integration(monkeypatch, limit):
+    monkeypatch.setenv("AUTO_APPLY_HOURLY_LIMIT", str(limit))
+
+    async def check():
+        async with database() as pool:
+            app_id = await suggestion(pool)
+            queue = DispatchRepository(pool)
+            repo = ApplicationsRepository(pool)
+            await queue.schedule(NOW)
+            if limit:
+                other = await suggestion(pool, 2)
+                await pool.execute(
+                    """
+                    INSERT INTO application_attempts(dispatch_id,application_id,requested_mode,status,created_at)
+                    VALUES(gen_random_uuid(),$1,'auto','failed',$2)
+                    """,
+                    other,
+                    NOW,
+                )
+            assert await queue.claim(NOW) is None
+            await pool.execute(
+                "UPDATE application_attempts SET created_at=clock_timestamp()"
+            )
+            with pytest.raises(DispatchNotAllowed, match="Hourly"):
+                await repo.enqueue(app_id, mode="auto")
+            await repo.enqueue(app_id, mode="manual")
+
+    asyncio.run(check())

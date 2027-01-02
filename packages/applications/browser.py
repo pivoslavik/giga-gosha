@@ -21,7 +21,7 @@ class BrowserApplicationIdentity(BrowserApplicationLookup):
 
 class BrowserApplicationRequest(BrowserApplicationIdentity):
     vacancy_id: str = Field(pattern=r"^[0-9]+$")
-    cover_letter: str = Field(min_length=1)
+    cover_letter: str | None = Field(min_length=1)
     use_default_resume: bool = False
 
 

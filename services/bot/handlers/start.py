@@ -13,6 +13,7 @@ def setup_start_handler(profile_service: ProfileService) -> Router:
         settings = await profile_service.register_user(message.from_user.id)
         keyboard = ReplyKeyboardMarkup(
             keyboard=[
+                [KeyboardButton(text="Подключить аккаунт")],
                 [KeyboardButton(text="Мои резюме")],
                 [KeyboardButton(text="Автоотклики")],
                 [KeyboardButton(text="Уведомления")],
@@ -23,6 +24,7 @@ def setup_start_handler(profile_service: ProfileService) -> Router:
             "Привет! Я Giga Gosha — бот для подбора вакансий.\n\n"
             "Я помогу настроить поиск вакансий по твоему профилю.\n\n"
             "Для настройки используй команду /settings.\n"
+            "Чтобы войти на hh.ru или Хабр Карьеру, нажми «Подключить аккаунт» или введи /menu.\n"
             "Для управления резюме нажми «Мои резюме».\n"
             "Для просмотра подтверждённых автооткликов нажми «Автоотклики».\n"
             "Для настройки времени уведомлений нажми «Уведомления».\n\n"

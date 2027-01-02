@@ -103,7 +103,7 @@ class BrowserGateway:
             source=application.source,
         )
 
-    async def prepare(self, application: Application, cover_letter: str):
+    async def prepare(self, application: Application, cover_letter: str | None):
         if application.source != self.source:
             raise ValueError("Browser gateway received another source")
         url = vacancy_url(application)

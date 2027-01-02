@@ -3,13 +3,37 @@ from uuid import uuid4
 
 import asyncpg
 
+from packages.applications.config import AutoApplyConfig
 from packages.runtime.timezone import APP_TIMEZONE, in_working_hours
 from .models import DispatchTask
 
+# Only explicit grades in the title or the parser's Habr qualification field
+# count. Mentions of mentoring interns in the job description do not.
+JUNIOR_DEV_QA = r"""
+    c.title !~* '\m(lead|teamlead|senior|sr|middle|mid|principal|staff|head|manager|лид|тимлид|сеньор|синьор|мидл|руководител\w*|ведущ\w*|старш\w*|курс\w*|менеджер\w*|директор\w*)\M'
+    AND EXISTS (
+        SELECT 1 FROM applications a JOIN vacancies v USING(vacancy_id)
+        JOIN user_settings s ON s.user_id=a.user_id
+        WHERE a.application_id=c.application_id AND v.source=c.source
+          AND (
+            ('development'=ANY(s.specializations)
+             AND c.title ~* '\m(разработчи[кц]\w*|программист\w*|developer|software engineer|backend engineer|frontend engineer)\M')
+            OR ('testing'=ANY(s.specializations)
+             AND c.title ~* '\m(тестировщи[кц]\w*|тестировани[яюе]|qa|aqa|sdet|tester|quality assurance)\M')
+          )
+          AND CASE WHEN c.source='habr' AND v.responsibilities ~* '^Навыки:[^\n]*Квалификация:'
+              THEN v.responsibilities ~* '^Навыки:[^\n]*Квалификация: (intern|junior)\.'
+              ELSE c.title ~* '\m(junior|jr|intern|trainee|джун\w*|стаж[её]р\w*|стажировк\w*|младш\w*)\M'
+          END
+    )
+"""
+
 
 class DispatchRepository:
-    def __init__(self, pool: asyncpg.Pool):
+    def __init__(self, pool: asyncpg.Pool, *, junior_dev_qa_only: bool = False):
+        self.junior_dev_qa_only = junior_dev_qa_only
         self.pool = pool
+        self.hourly_limit = AutoApplyConfig().hourly_limit
 
     async def schedule(self, now):
         if not in_working_hours(now):
@@ -23,20 +47,31 @@ class DispatchRepository:
                 hour,
             )
             if reserved:
-                await db.execute("""
+                await db.execute(
+                    f"""
                     INSERT INTO bot_application_dispatches
                         (application_id,matching_job_id,previous_dispatch_id,mode,state)
                     SELECT application_id,matching_job_id,previous_dispatch_id,
                         (CASE WHEN auto_apply_enabled THEN 'auto' ELSE 'manual' END)::application_mode,
                         CASE WHEN auto_apply_enabled THEN 'pending' ELSE 'offer' END
-                    FROM dispatch_candidates WHERE status='ready' AND matching_job_id IS NOT NULL
+                    FROM dispatch_candidates c WHERE status='ready' AND matching_job_id IS NOT NULL
+                      AND (NOT auto_apply_enabled OR NOT $1 OR ({JUNIOR_DEV_QA}))
                     ON CONFLICT DO NOTHING
-                """)
+                """,
+                    self.junior_dev_qa_only,
+                )
 
     async def claim(self, now) -> DispatchTask | None:
         row = await self.pool.fetchrow(
-            """
-            WITH acknowledged AS (
+            f"""
+            WITH usage AS (
+                SELECT a.user_id, count(*) AS used FROM application_attempts t
+                JOIN applications a USING(application_id)
+                WHERE t.requested_mode='auto'
+                  AND (t.status IN ('queued','sending') OR
+                       GREATEST(t.created_at,t.platform_call_started_at) >= $4)
+                GROUP BY a.user_id
+            ), acknowledged AS (
                 -- Integration may have committed even if the HTTP response was lost.
                 UPDATE bot_application_dispatches d SET state='accepted', claim_token=NULL
                 FROM application_attempts t WHERE d.dispatch_id=t.dispatch_id AND d.state='pending'
@@ -50,7 +85,12 @@ class DispatchRepository:
                   AND c.previous_dispatch_id IS NOT DISTINCT FROM d.previous_dispatch_id
                   AND c.status IN ('ready','awaiting_user')
                   AND c.auto_apply_enabled = (d.mode='auto')
-                  AND (d.mode='manual' OR $1)
+                  AND (d.mode='manual' OR (
+                    $1 AND (NOT $5 OR ({JUNIOR_DEV_QA}))
+                    AND COALESCE((SELECT used FROM usage WHERE user_id=c.user_id), 0) < $6
+                    AND NOT EXISTS (SELECT 1 FROM application_attempts WHERE status IN ('queued','sending'))
+                    AND NOT EXISTS (SELECT 1 FROM browser_jobs WHERE status IN ('queued','starting','ready'))
+                  ))
                   AND (d.state='pending' OR CASE
                     WHEN n.window_start IS NULL THEN $1
                     WHEN n.window_start = n.window_end THEN FALSE
@@ -68,6 +108,9 @@ class DispatchRepository:
             in_working_hours(now),
             now.astimezone(APP_TIMEZONE).time(),
             uuid4(),
+            now.astimezone(APP_TIMEZONE).replace(minute=0, second=0, microsecond=0),
+            self.junior_dev_qa_only,
+            self.hourly_limit,
         )
         return DispatchTask.model_validate(dict(row)) if row else None
 

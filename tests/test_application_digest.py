@@ -38,12 +38,16 @@ NOW = datetime(2027, 1, 2, 0, tzinfo=APP_TIMEZONE)
 
 
 @pytest.mark.parametrize("adapter", [HHBrowserApplication, HabrBrowserApplication])
+@pytest.mark.parametrize("letter", ["Hello", None])
 @pytest.mark.parametrize("previous", [True, False])
-def test_browser_distinguishes_previous_confirmation(adapter, previous):
+def test_browser_distinguishes_previous_confirmation(adapter, previous, letter):
     async def check():
         page = MagicMock()
         engine = adapter(
-            page, SimpleNamespace(vacancy_id="42", use_default_resume=True)
+            page,
+            SimpleNamespace(
+                vacancy_id="42", use_default_resume=True, cover_letter=letter
+            ),
         )
         page.url = engine.url
         engine.attach_letter = AsyncMock(return_value=True)
@@ -59,6 +63,9 @@ def test_browser_distinguishes_previous_confirmation(adapter, previous):
         assert result.status == "sent"
         assert result.submitted_by_worker == (not previous)
         assert button.click.await_count == int(not previous)
+        if letter is None:
+            engine.attach_letter.assert_not_awaited()
+            assert result.reason is None
 
     asyncio.run(check())
 

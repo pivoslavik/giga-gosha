@@ -92,7 +92,7 @@ class HHBrowserApplication:
                 sent_at=datetime.now(timezone.utc),
                 reason=(
                     None
-                    if self.letter_sent
+                    if self.request.cover_letter is None or self.letter_sent
                     else "cover_letter_requires_manual_attachment"
                 ),
             )
@@ -110,6 +110,8 @@ class HHBrowserApplication:
         for _ in range(80):
             if await self.confirmed():
                 # Resume delivery is confirmed; attaching the letter is a separate step.
+                if self.request.cover_letter is None:
+                    return await self.confirmation()
                 try:
                     self.letter_sent = await self.attach_letter()
                 except Exception:

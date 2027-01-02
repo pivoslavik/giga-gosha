@@ -59,10 +59,15 @@ class MLCoverLetters:
 
 
 class ApplicationPreparation:
-    def __init__(self, letters: CoverLetters | None = None) -> None:
+    def __init__(
+        self, letters: CoverLetters | None = None, *, enabled: bool = True
+    ) -> None:
+        self._enabled = enabled
         self._letters = letters
 
-    async def cover_letter(self, application: Application) -> str:
+    async def cover_letter(self, application: Application) -> str | None:
+        if not self._enabled:
+            return None
         if application.cover_letter and application.cover_letter.strip():
             return application.cover_letter
         if self._letters is None:
@@ -91,13 +96,13 @@ class PlatformGateway(Protocol):
     """
 
     async def prepare(
-        self, application: Application, cover_letter: str
+        self, application: Application, cover_letter: str | None
     ) -> PreparedApplication: ...
 
 
 class PreparedWithLetter:
     def __init__(
-        self, prepared: PreparedApplication, cover_letter: str, url: str
+        self, prepared: PreparedApplication, cover_letter: str | None, url: str
     ) -> None:
         self._prepared = prepared
         self.cover_letter = cover_letter

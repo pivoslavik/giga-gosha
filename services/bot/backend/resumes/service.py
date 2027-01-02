@@ -25,6 +25,9 @@ class ResumeService:
     async def list_for_user(self, user_id: int) -> list[ResumeSummary]:
         return await self.repository.list_for_user(user_id)
 
+    async def reuse(self, user_id: int, resume_id: str, target: PlatformSource) -> bool:
+        return await self.repository.copy_to_empty_slot(user_id, resume_id, target)
+
     def validate_upload(
         self,
         title: str,

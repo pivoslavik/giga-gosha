@@ -17,9 +17,18 @@ def resumes_keyboard(
     for source in PlatformSource:
         resume = by_source.get(source)
         if resume is None:
-            label = f"{PLATFORM_NAMES[source]} — загрузить"
+            if len(resumes) == 1:
+                rows.append(
+                    [
+                        InlineKeyboardButton(
+                            text=f"Использовать то же резюме для {PLATFORM_NAMES[source]}",
+                            callback_data=f"resumes:reuse:{source.value}:{resumes[0].resume_id}",
+                        )
+                    ]
+                )
+            label = f"{PLATFORM_NAMES[source]} — загрузить PDF"
         else:
-            label = f"{PLATFORM_NAMES[source]} — {resume.title}"
+            label = f"{PLATFORM_NAMES[source]} — заменить PDF"
         rows.append(
             [
                 InlineKeyboardButton(

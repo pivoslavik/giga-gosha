@@ -4,7 +4,9 @@ from uuid import UUID, uuid4
 import asyncpg
 
 from packages.platforms import PlatformSource
+from packages.runtime.timezone import APP_TIMEZONE
 
+from .config import AutoApplyConfig
 from .notifications import Notification, action_notification
 
 from .models import (
@@ -32,6 +34,7 @@ class ApplicationNotFound(Exception):
 class ApplicationsRepository:
     def __init__(self, pool: asyncpg.Pool):
         self.pool = pool
+        self.hourly_limit = AutoApplyConfig().hourly_limit
 
     async def create_from_match(
         self, request: CreateApplicationRequest
@@ -121,7 +124,7 @@ class ApplicationsRepository:
                                 f"{user_id}:{source.value}",
                             )
                 application = await conn.fetchrow(
-                    """SELECT a.status, a.duplicate_of FROM applications a
+                    """SELECT a.status, a.duplicate_of, a.user_id FROM applications a
                     JOIN users u ON u.id = a.user_id
                     WHERE a.application_id = $1
                         AND ($2::bigint IS NULL OR u.telegram_id = $2)
@@ -187,6 +190,28 @@ class ApplicationsRepository:
                         )
                     ):
                         raise DispatchNotAllowed("Stale application approval")
+
+                if mode == ApplicationMode.AUTO:
+                    # Serialize the last slot across both platforms and API replicas.
+                    # Existing dispatch IDs already returned above.
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended('auto:' || $1::text, 0))",
+                        str(application["user_id"]),
+                    )
+                    used = await conn.fetchval(
+                        """
+                        SELECT count(*) FROM application_attempts t
+                        JOIN applications a USING (application_id)
+                        WHERE a.user_id=$1 AND t.requested_mode='auto'
+                          AND (t.status IN ('queued','sending') OR
+                            GREATEST(t.created_at,t.platform_call_started_at) >=
+                            date_trunc('hour',clock_timestamp(),$2))
+                        """,
+                        application["user_id"],
+                        APP_TIMEZONE.key,
+                    )
+                    if used >= self.hourly_limit:
+                        raise DispatchNotAllowed("Hourly auto-apply limit reached")
 
                 blocked = await conn.fetchval(
                     """SELECT EXISTS (
