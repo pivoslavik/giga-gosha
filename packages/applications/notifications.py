@@ -33,6 +33,10 @@ class ActionNotification(Notification):
     payload: ActionNotificationPayload
 
 
+def action_event_id(dispatch_id: UUID) -> UUID:
+    return uuid5(NAMESPACE_URL, f"giga-gosha:application-action:{dispatch_id}")
+
+
 def action_notification(
     attempt: ClaimedAttempt, action: ApplicationAction
 ) -> ActionNotification:
@@ -43,9 +47,7 @@ def action_notification(
         paragraphs.append(action.cover_letter)
     paragraphs.append(action.vacancy_url)
     return ActionNotification(
-        eventId=uuid5(
-            NAMESPACE_URL, f"giga-gosha:application-action:{attempt.dispatch_id}"
-        ),
+        eventId=action_event_id(attempt.dispatch_id),
         occurredAt=datetime.now(timezone.utc),
         payload=ActionNotificationPayload(
             userId=str(attempt.application.user_id),

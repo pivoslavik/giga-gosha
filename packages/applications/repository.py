@@ -3,6 +3,8 @@ from uuid import UUID, uuid4
 
 import asyncpg
 
+from packages.platforms import PlatformSource
+
 from .notifications import Notification, action_notification
 
 from .models import (
@@ -95,10 +97,29 @@ class ApplicationsRepository:
         telegram_id: int | None = None,
         dispatch_id: UUID | None = None,
         mode: ApplicationMode | None = None,
+        expected_matching_job_id: str | None = None,
+        previous_dispatch_id: UUID | None = None,
     ) -> UUID:
         dispatch_id = dispatch_id or uuid4()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
+                if expected_matching_job_id is not None:
+                    # Follow matching's lock order (settings, resume slots, application).
+                    user_id = await conn.fetchval(
+                        """SELECT s.user_id FROM user_settings s
+                        JOIN applications a ON a.user_id=s.user_id
+                        JOIN users u ON u.id=s.user_id
+                        WHERE a.application_id=$1 AND ($2::bigint IS NULL OR u.telegram_id=$2)
+                        FOR SHARE OF s""",
+                        application_id,
+                        telegram_id,
+                    )
+                    if user_id is not None:
+                        for source in PlatformSource:
+                            await conn.execute(
+                                "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                                f"{user_id}:{source.value}",
+                            )
                 application = await conn.fetchrow(
                     """SELECT a.status, a.duplicate_of FROM applications a
                     JOIN users u ON u.id = a.user_id
@@ -131,6 +152,41 @@ class ApplicationsRepository:
                     ApplicationStatus.AWAITING_USER,
                 }:
                     raise DispatchNotAllowed("Application is not ready for dispatch")
+
+                if (
+                    expected_matching_job_id is not None
+                    or previous_dispatch_id is not None
+                ):
+                    # Re-read the approval after locking mutable inputs. An HTTP
+                    # retry for an already inserted dispatch returned above.
+                    await conn.fetchrow(
+                        """SELECT a.application_id FROM applications a
+                        JOIN resume_to_user l ON l.resume_id=a.resume_id
+                        JOIN vacancies v ON v.vacancy_id=a.vacancy_id
+                        WHERE a.application_id=$1 FOR SHARE OF l,v""",
+                        application_id,
+                    )
+                    current = await conn.fetchrow(
+                        """SELECT * FROM dispatch_candidates
+                        WHERE application_id=$1 AND matching_job_id IS NOT DISTINCT FROM $2""",
+                        application_id,
+                        expected_matching_job_id,
+                    )
+                    if (
+                        not current
+                        or mode is None
+                        or current["previous_dispatch_id"] != previous_dispatch_id
+                        or current["auto_apply_enabled"]
+                        != (mode == ApplicationMode.AUTO)
+                        or (
+                            current["status"] == ApplicationStatus.AWAITING_USER
+                            and (
+                                previous_dispatch_id is None
+                                or current["requested_mode"] != mode
+                            )
+                        )
+                    ):
+                        raise DispatchNotAllowed("Stale application approval")
 
                 blocked = await conn.fetchval(
                     """SELECT EXISTS (

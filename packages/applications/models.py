@@ -100,6 +100,8 @@ class DispatchRequest(Model):
     telegram_id: int = Field(gt=0, le=2**63 - 1)
     dispatch_id: UUID
     mode: ApplicationMode | None = None
+    expected_matching_job_id: str | None = None
+    previous_dispatch_id: UUID | None = None
 
 
 class DispatchResponse(Model):

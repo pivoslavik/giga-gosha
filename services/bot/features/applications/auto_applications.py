@@ -1,12 +1,11 @@
 from html import escape
-from zoneinfo import ZoneInfo
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from packages.runtime.timezone import APP_TIMEZONE, TIMEZONE_LABEL
 from packages.platforms import PlatformSource
 from services.bot.backend.applications.models import AutoApplicationsPage
 
-MOSCOW = ZoneInfo("Europe/Moscow")
 MAX_DISPLAY_TITLE_LENGTH = 120
 PLATFORM_NAMES = {
     PlatformSource.HH: "hh.ru",
@@ -25,13 +24,13 @@ def present_auto_applications(
     lines = ["<b>Подтверждённые автоотклики</b>", ""]
     buttons = []
     for index, item in enumerate(page.items, start=page.offset + 1):
-        sent_at = item.sent_at.astimezone(MOSCOW)
+        sent_at = item.sent_at.astimezone(APP_TIMEZONE)
         display_title = item.title
         if len(display_title) > MAX_DISPLAY_TITLE_LENGTH:
             display_title = display_title[: MAX_DISPLAY_TITLE_LENGTH - 1].rstrip() + "…"
         lines.append(f"{index}. <b>{escape(display_title)}</b>")
         lines.append(f"Площадка: {PLATFORM_NAMES[item.source]}")
-        lines.append(f"Подтверждено: {sent_at:%d.%m.%Y %H:%M} МСК")
+        lines.append(f"Подтверждено: {sent_at:%d.%m.%Y %H:%M} {TIMEZONE_LABEL}")
         lines.append("")
         buttons.append(
             [

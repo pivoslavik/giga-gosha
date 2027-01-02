@@ -1,6 +1,7 @@
 import asyncio
 from datetime import datetime, time, timezone
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
@@ -55,6 +56,9 @@ def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
     callback_answer = AsyncMock()
     monkeypatch.setattr(Message, "edit_text", edit)
     monkeypatch.setattr(CallbackQuery, "answer", callback_answer)
+    act = AsyncMock(return_value="Ответ сохранён")
+    monkeypatch.setattr(runtime.ApplicationDispatchService, "act", act)
+    monkeypatch.setattr(runtime.ApplicationDispatchService, "run", AsyncMock())
     polling = AsyncMock()
 
     async def start_polling(dispatcher, bot, **kwargs):
@@ -109,9 +113,35 @@ def test_runtime_starts_and_routes_menu_before_free_text(monkeypatch):
         assert history.await_count == 3
         callback_answer.assert_awaited_with("Некорректная страница.", show_alert=True)
 
+        await state.set_state(SettingsStates.waiting_for_city)
+        event_id = uuid4()
+        await dispatcher.feed_update(
+            bot,
+            Update(
+                update_id=8,
+                callback_query=callback.model_copy(
+                    update={"data": f"app:act:{event_id}"}
+                ),
+            ),
+        )
+        act.assert_awaited_once_with(TELEGRAM_ID, event_id=event_id)
+        assert await state.get_state() is None
+        prompt = callback.message.model_copy(update={"text": "Вопрос 1 из 1"})
+        reply = make_update("Завтра", 9).message.model_copy(
+            update={"reply_to_message": prompt}
+        )
+        await dispatcher.feed_update(bot, Update(update_id=9, message=reply))
+        act.assert_awaited_with(TELEGRAM_ID, message_id=6, answer="Завтра")
+
     monkeypatch.setattr(runtime.Dispatcher, "start_polling", start_polling)
     asyncio.run(
-        runtime.run(BotConfig(token="123456:fake", kafka_notifications_enabled=False))
+        runtime.run(
+            BotConfig(
+                token="123456:fake",
+                kafka_notifications_enabled=False,
+                applications_enabled=True,
+            )
+        )
     )
     polling.assert_awaited_once()
     pool.close.assert_awaited_once()

@@ -1,0 +1,2 @@
+DROP TABLE application_question_prompts, bot_application_dispatches, bot_dispatch_hours;
+DROP VIEW dispatch_candidates;

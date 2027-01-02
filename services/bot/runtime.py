@@ -1,5 +1,6 @@
 import asyncio
 import os
+from functools import partial
 
 from aiohttp import ClientSession, web
 from aiogram import Bot, Dispatcher
@@ -8,6 +9,8 @@ from aiogram.fsm.storage.memory import MemoryStorage, SimpleEventIsolation
 from packages.runtime import kafka
 from packages.runtime.db import DatabaseConfig, add_new_connection
 from packages.matching.config import MatchingConfig
+from services.bot.backend.applications.dispatch import ApplicationDispatchService
+from services.bot.backend.applications.queue import DispatchRepository
 from services.bot.backend.applications.repository import AutoApplicationsRepository
 from services.bot.backend.applications.service import AutoApplicationsService
 from services.bot.backend.matching.service import run_matching
@@ -15,11 +18,14 @@ from services.bot.backend.profile.repository import ProfileRepository
 from services.bot.backend.profile.service import ProfileService
 from services.bot.backend.resumes.repository import ResumeRepository
 from services.bot.backend.resumes.service import ResumeService
+from services.bot.features.applications.client import ApplicationsClient
+from services.bot.features.applications.presentation import send_offer
 from services.bot.features.external_sessions.client import IntegrationClient
 from services.bot.features.external_sessions.notifications import Notifications
 from services.bot.features.notifications.repository import NotificationsRepository
 from services.bot.features.notifications.service import consume, deliver, supervise
 from services.bot.features.resumes.client import ResumeParsingClient
+from services.bot.handlers.applications import setup_applications_handler
 from services.bot.handlers.auto_applications import setup_auto_applications_handler
 from services.bot.handlers.external_sessions import router
 from services.bot.handlers.notifications import setup_notifications_handler
@@ -60,22 +66,34 @@ async def run(config) -> None:
         auto_applications_service = AutoApplicationsService(
             AutoApplicationsRepository(pool)
         )
-        dispatcher.include_router(setup_start_handler(profile_service))
-        dispatcher.include_router(setup_settings_handler(profile_service))
-        dispatcher.include_router(
-            setup_notifications_handler(profile_service, notifications_repository)
-        )
-        dispatcher.include_router(
-            setup_auto_applications_handler(auto_applications_service)
-        )
-        dispatcher.include_router(router)
-
         async with ClientSession() as session:
             client = IntegrationClient(
                 session,
                 config.integration_url,
                 config.integration_token.get_secret_value(),
             )
+            if config.applications_enabled:
+                applications = ApplicationDispatchService(
+                    DispatchRepository(pool),
+                    ApplicationsClient(
+                        session,
+                        config.integration_url,
+                        config.integration_token.get_secret_value(),
+                    ),
+                    partial(send_offer, bot),
+                )
+                dispatcher.include_router(setup_applications_handler(applications))
+                tasks.append(asyncio.create_task(kafka.supervise(applications.run)))
+            dispatcher.include_router(setup_start_handler(profile_service))
+            dispatcher.include_router(setup_settings_handler(profile_service))
+            dispatcher.include_router(
+                setup_notifications_handler(profile_service, notifications_repository)
+            )
+            dispatcher.include_router(
+                setup_auto_applications_handler(auto_applications_service)
+            )
+            dispatcher.include_router(router)
+
             resume_parser = ResumeParsingClient(session, config.ml_url)
             resume_service = ResumeService(resume_repository, resume_parser)
             dispatcher.include_router(
@@ -109,7 +127,13 @@ async def run(config) -> None:
                             )
                         ),
                         asyncio.create_task(
-                            supervise(lambda: deliver(notifications_repository, bot))
+                            supervise(
+                                lambda: deliver(
+                                    notifications_repository,
+                                    bot,
+                                    config.applications_enabled,
+                                )
+                            )
                         ),
                     ]
                 )

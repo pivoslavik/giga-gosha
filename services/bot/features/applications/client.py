@@ -12,6 +12,8 @@ from packages.applications.models import (
     DispatchResponse,
 )
 
+from services.bot.backend.applications.dispatch import DispatchRejected
+
 ResponseModel = TypeVar("ResponseModel", bound=BaseModel)
 
 
@@ -19,11 +21,11 @@ class ApplicationsUnavailable(RuntimeError):
     pass
 
 
-class ApplicationNotFound(RuntimeError):
+class ApplicationNotFound(DispatchRejected):
     pass
 
 
-class DispatchConflict(RuntimeError):
+class DispatchConflict(DispatchRejected):
     pass
 
 
