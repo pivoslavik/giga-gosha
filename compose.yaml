@@ -2,6 +2,7 @@ name: giga-gosha
 
 x-app: &app
   environment: &app-environment
+    APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
     POSTGRES_HOST: ${POSTGRES_HOST}
     POSTGRES_PORT: ${POSTGRES_PORT}
     POSTGRES_DB: ${POSTGRES_DB}
@@ -55,6 +56,7 @@ services:
     <<: *app
     environment:
       <<: *app-environment
+      BOT_APPLICATIONS_ENABLED: ${BOT_APPLICATIONS_ENABLED:-false}
       BOT_MATCHING_ENABLED: ${BOT_MATCHING_ENABLED:-true}
       BOT_TOKEN: ${BOT_TOKEN:-}
       BOT_HEALTH_PORT: "8080"

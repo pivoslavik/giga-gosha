@@ -11,6 +11,7 @@ class NavigationStateMiddleware(BaseMiddleware):
         "Подключить аккаунт",
     }
     CALLBACK_PREFIXES = (
+        "app:",
         "settings:",
         "spec:",
         "schedule:",

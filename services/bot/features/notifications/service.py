@@ -2,12 +2,12 @@ import asyncio
 import json
 import logging
 from datetime import datetime, time
-from zoneinfo import ZoneInfo
 
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiokafka.structs import TopicPartition
 from pydantic import ValidationError
 
+from packages.runtime.timezone import APP_TIMEZONE
 from packages.runtime import kafka
 from packages.applications.models import ApplicationAction
 from services.bot.features.applications.presentation import present_action
@@ -22,7 +22,6 @@ from services.bot.features.notifications.repository import (
 )
 
 logger = logging.getLogger(__name__)
-MOSCOW = ZoneInfo("Europe/Moscow")
 
 
 def split_telegram_text(text: str, limit: int = 4000) -> list[str]:
@@ -61,24 +60,26 @@ def _obsolete_action(row) -> bool:
 
 
 def _window_open(row, now: datetime) -> bool:
-    current = now.astimezone(MOSCOW).time()
+    current = now.astimezone(APP_TIMEZONE).time()
     start = row["window_start"] or time(9, 0)
     end = row["window_end"] or time(19, 0)
     return is_inside_window(current, start, end)
 
 
 def notification_is_eligible(row, now: datetime | None = None) -> bool:
-    return not _obsolete_action(row) and _window_open(row, now or datetime.now(MOSCOW))
+    return not _obsolete_action(row) and _window_open(
+        row, now or datetime.now(APP_TIMEZONE)
+    )
 
 
-def render_notification(data: dict):
+def render_notification(data: dict, interactive=False):
     event = NotificationEvent.model_validate(data)
     payload = event.payload
 
     if payload.kind == NotificationKind.APPLICATION_ACTION_REQUIRED:
         if payload.data is not None:
             action = ApplicationAction.model_validate(payload.data)
-            return present_action(action)
+            return present_action(action, event.event_id if interactive else None)
         return split_telegram_text(payload.text or "Требуется действие."), None
 
     text = payload.text
@@ -173,9 +174,9 @@ async def consume(repository, brokers, topic, group, dlq_topic):
         await producer.stop()
 
 
-async def _send_part(repository, bot, row) -> None:
+async def _send_part(repository, bot, row, interactive) -> None:
     try:
-        messages, keyboard = render_notification(row["data"])
+        messages, keyboard = render_notification(row["data"], interactive)
         index = row["next_part"]
         if index >= len(messages):
             await repository.cancel(row)
@@ -199,12 +200,14 @@ async def _send_part(repository, bot, row) -> None:
         await repository.delivered(row, last)
 
 
-async def deliver_once(repository: NotificationsRepository, bot) -> bool:
+async def deliver_once(
+    repository: NotificationsRepository, bot, interactive=False
+) -> bool:
     after = None
     page_size = 100
     while True:
         candidates = await repository.pending_candidates(page_size, after=after)
-        now = datetime.now(MOSCOW)
+        now = datetime.now(APP_TIMEZONE)
         for candidate in candidates:
             # Closed windows are temporary. Stale actions can be retired immediately.
             if not _obsolete_action(candidate) and not _window_open(candidate, now):
@@ -219,7 +222,7 @@ async def deliver_once(repository: NotificationsRepository, bot) -> bool:
                 else:
                     await repository.release(row)
                 continue
-            await _send_part(repository, bot, row)
+            await _send_part(repository, bot, row, interactive)
             return True
         if len(candidates) < page_size:
             return False
@@ -227,9 +230,9 @@ async def deliver_once(repository: NotificationsRepository, bot) -> bool:
         after = last["created_at"], last["event_id"]
 
 
-async def deliver(repository, bot):
+async def deliver(repository, bot, interactive=False):
     while True:
-        if not await deliver_once(repository, bot):
+        if not await deliver_once(repository, bot, interactive):
             await asyncio.sleep(1)
 
 

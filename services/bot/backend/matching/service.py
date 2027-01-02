@@ -2,14 +2,12 @@ import asyncio
 import json
 from datetime import datetime, timedelta
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
+from packages.runtime.timezone import APP_TIMEZONE, in_working_hours
 from packages.runtime import kafka
 from packages.matching import Completed, Incremental, Initial, Job, Requested
 from packages.matching.config import MatchingConfig
 from .repository import MatchingRepository
-
-MOSCOW = ZoneInfo("Europe/Moscow")
 
 
 class MatchingService:
@@ -17,7 +15,7 @@ class MatchingService:
         self.repository = repository
 
     async def prepare(self, user_id: int, now: datetime) -> Requested | None:
-        if not 9 <= now.astimezone(MOSCOW).hour < 19:
+        if not in_working_hours(now):
             return None
         async with self.repository.locked(user_id) as snapshot:
             if not snapshot:
@@ -99,10 +97,12 @@ class MatchingService:
 
     async def schedule(self, producer, topic: str):
         while True:
-            now = datetime.now(MOSCOW)
-            if 9 <= now.hour < 19:
+            now = datetime.now(APP_TIMEZONE)
+            if in_working_hours(now):
                 for row in await self.repository.users():
-                    event = await self.prepare(row["user_id"], datetime.now(MOSCOW))
+                    event = await self.prepare(
+                        row["user_id"], datetime.now(APP_TIMEZONE)
+                    )
                     if event:
                         await kafka.publish(
                             producer, topic, event, event.payload.user_id

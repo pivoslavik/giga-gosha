@@ -28,13 +28,13 @@ from services.browser.applications.hh import HHBrowserApplication
 from services.integration.applications.api import ApplicationsApi
 from services.integration.applications.broker import publish_notifications_once
 from services.integration.applications.config import DispatchConfig
-from services.integration.applications.digest import MOSCOW, HOUR, process_hour
+from services.integration.applications.digest import APP_TIMEZONE, HOUR, process_hour
 from services.integration.applications.digest_repository import DigestRepository
 from services.migrations.runner import migrate_up
 
 DSN = os.getenv("TEST_DATABASE_URL")
 BROKERS = os.getenv("TEST_KAFKA_BROKERS")
-NOW = datetime(2027, 1, 2, 0, tzinfo=MOSCOW)
+NOW = datetime(2027, 1, 2, 0, tzinfo=APP_TIMEZONE)
 
 
 @pytest.mark.parametrize("adapter", [HHBrowserApplication, HabrBrowserApplication])

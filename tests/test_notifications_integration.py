@@ -49,7 +49,9 @@ def midday(monkeypatch):
     class Clock(datetime):
         @classmethod
         def now(cls, tz):
-            return datetime(2026, 12, 21, 12, tzinfo=service.MOSCOW).astimezone(tz)
+            return datetime(2026, 12, 21, 12, tzinfo=service.APP_TIMEZONE).astimezone(
+                tz
+            )
 
     monkeypatch.setattr(service, "datetime", Clock)
 
@@ -83,7 +85,8 @@ def test_upgrade_preserves_partial_delivery_and_sent_event_ids():
             sent = action_event(app_id)
             async with pool.acquire() as db:
                 versions = [
-                    m.version for m in discover_migrations(MIGRATIONS)
+                    m.version
+                    for m in discover_migrations(MIGRATIONS)
                     if m.version >= "000012"
                 ]
                 for version in reversed(versions):

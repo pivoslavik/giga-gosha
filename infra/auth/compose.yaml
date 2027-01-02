@@ -33,6 +33,7 @@ services:
       context: ../..
       dockerfile: services/integration/Dockerfile
     environment:
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: '5432'
       POSTGRES_USER: auth
@@ -115,6 +116,8 @@ services:
       context: ../..
       dockerfile: services/bot/Dockerfile
     environment:
+      APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Moscow}
+      BOT_APPLICATIONS_ENABLED: ${BOT_APPLICATIONS_ENABLED:-false}
       BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN in root .env}
       BOT_INTEGRATION_URL: http://integration:8080
       BOT_INTEGRATION_TOKEN: ${INTEGRATION_BOT_API_TOKEN:?}

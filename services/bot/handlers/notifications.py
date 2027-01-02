@@ -12,6 +12,7 @@ from aiogram.types import (
     Message,
 )
 
+from packages.runtime.timezone import TIMEZONE_LABEL
 from services.bot.backend.profile.service import ProfileService
 from services.bot.features.notifications.repository import NotificationsRepository
 
@@ -51,7 +52,7 @@ def format_settings(window_start: time, window_end: time) -> str:
     end = window_end.strftime("%H:%M")
     return (
         "🔔 <b>Настройки уведомлений</b>\n\n"
-        f"Время доставки по Москве: <b>{start}–{end}</b>\n"
+        f"Время доставки ({TIMEZONE_LABEL}): <b>{start}–{end}</b>\n"
         "Начало включено, конец не включён. "
         "Можно задать интервал через полночь, например 23:00–07:00."
     )
